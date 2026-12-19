@@ -1,0 +1,7 @@
+# Packages the code imports directly, pinned to the versions tested on macOS (Python 3.9.6).
+# Supporting packages (PyQt5-Qt5, PyQt5_sip, cffi, pycparser) are left for pip to resolve,
+# because the PyQt5-Qt5 version on the Mac (5.15.19) has no Windows build.
+mysql-connector-python==9.4.0
+pygame==2.6.1
+pymunk==7.4.0
+PyQt5==5.15.11

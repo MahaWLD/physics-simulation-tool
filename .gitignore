@@ -1,0 +1,15 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# Tooling
+.pytest_cache/
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Runtime state the app rewrites while running (simulation.py creates it if missing)
+simulation_state.json
