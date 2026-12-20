@@ -5,6 +5,7 @@ import pygame
 
 from simulation import Simulation
 from Pages.simulator_page import SimulatorPage
+from Pages.user_pages import remove_user_pages
 
 from database import cursor
 
@@ -280,8 +281,8 @@ class MainMenu(Page):
         self.username_label.setText(username)
 
     def __logout(self):
-        self.__stack.setCurrentIndex(0)
         self.__username = None
+        remove_user_pages(self.__stack)  # including this page, so nothing of this user is left for the next one
 
     def __open_question_editor(self):
         self.__stack.setCurrentIndex(4)

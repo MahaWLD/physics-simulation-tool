@@ -25,6 +25,10 @@ class Simulation:
         self.FPS = 60
         self.DT = 1 / self.FPS
 
+        # simulated time in seconds: it only advances while the simulation runs, by the time step actually used
+        self.simulated_time = 0.0
+        self.__saved_time = 0.0
+
         # for pixel to metres and vice versa conversions
         self.__PIXELS_PER_METRE = 50
 
@@ -150,15 +154,13 @@ class Simulation:
             obj.force_y += force_y
             obj.body.angle = float(object_data["angle"] or 0)
 
-        # append action to undo_redo_list
+        # append action to undo_redo_list (its display() method prints the list, for debugging)
         self.__undo_redo_list.append("add object", self.get_object_data(obj))
-        self.__undo_redo_list.display()
 
     def delete_object(self, obj, add_to_undo_list):
         object_data = self.get_object_data(obj)
         if add_to_undo_list:
             self.__undo_redo_list.append("delete object", object_data)
-            self.__undo_redo_list.display()
         obj.delete_shape()
         self.objects.remove(obj)
 
@@ -205,12 +207,13 @@ class Simulation:
         # a list to store the data for each object
         objects_data = []
 
-        # save position, velocity and angle of each object
+        # save position, velocity and angle of each object; vectors are saved as plain [x, y] lists, because
+        # a zero pymunk vector counts as empty and would be written as [], which restart couldn't load
         for obj in self.objects:
             obj_data = {
                 "object_name": obj.name,
-                "position": obj.body.position,
-                "velocity": obj.body.velocity,
+                "position": [float(obj.body.position.x), float(obj.body.position.y)],
+                "velocity": [float(obj.body.velocity.x), float(obj.body.velocity.y)],
                 "angle": obj.body.angle
             }
             objects_data.append(obj_data)
@@ -235,45 +238,72 @@ class Simulation:
 
         self.space.step(self.DT)
 
+    def step(self):
+        # advance the physics by one time step, and the simulated time with it
+        self.space.step(self.DT)
+        self.simulated_time += self.DT
+
+    def save_time(self):
+        # call alongside save_state, so that restarting goes back to the time of the saved state too
+        self.__saved_time = self.simulated_time
+
+    def load_time(self):
+        # call alongside load_state
+        self.simulated_time = self.__saved_time
+
+    def can_undo(self):
+        return self.__undo_redo_list.can_undo()
+
+    def can_redo(self):
+        return self.__undo_redo_list.can_redo()
+
+    # undo_action and redo_action return a short message saying what happened, for the simulator page to show
     def undo_action(self):
         action, data = self.__undo_redo_list.undo()
         if action == "add object":
-            changed = self.__undo_add_object(data)
+            skipped_because = self.__undo_add_object(data)
         elif action == "delete object":
-            changed = self.__undo_delete_object(data)
+            skipped_because = self.__undo_delete_object(data)
         else:
-            return  # nothing to undo
-        if changed:
-            print("[Undo successful]")
+            return "Nothing to undo"
+        if skipped_because:
+            return f"Nothing undone: {skipped_because}"
+        return f"Undid: {self.__describe_action(action, data)}"
 
-    # the two helpers below skip the action (and return False) if the scene no longer matches it,
-    # e.g. the object left the screen and was removed automatically, which is not recorded in the list
+    # the two helpers below skip the action if the scene no longer matches it, e.g. the object left the
+    # screen and was removed automatically, which is not recorded in the list.
+    # They return the reason the action was skipped, or None if it was done.
     def __undo_add_object(self, object_data):
         obj = object_data["object"]
         if obj not in self.objects:
-            print("[Skipped - the object is no longer in the scene]")
-            return False
+            return f"{object_data['object_name']} is no longer in the scene"
         obj.delete_shape()
         self.objects.remove(obj)
-        return True
+        return None
 
     def __undo_delete_object(self, object_data):
         if object_data["object"] in self.objects:
-            print("[Skipped - the object is already in the scene]")
-            return False
+            return f"{object_data['object_name']} is already in the scene"
         self.add_object_back(object_data)
-        return True
+        return None
 
     def redo_action(self):
         action, data = self.__undo_redo_list.redo()
         if action == "add object":
-            changed = self.__undo_delete_object(data)
+            skipped_because = self.__undo_delete_object(data)
         elif action == "delete object":
-            changed = self.__undo_add_object(data)
+            skipped_because = self.__undo_add_object(data)
         else:
-            return  # nothing to redo
-        if changed:
-            print("[Redo successful]")
+            return "Nothing to redo"
+        if skipped_because:
+            return f"Nothing redone: {skipped_because}"
+        return f"Redid: {self.__describe_action(action, data)}"
+
+    @staticmethod
+    def __describe_action(action, object_data):
+        # e.g. "add Ball 1" for the action "add object"
+        verb = {"add object": "add", "delete object": "delete"}[action]
+        return f"{verb} {object_data['object_name']}"
 
     def add_object_back(self, object_data):
         # put the original object back rather than creating a new one, so every action in the
@@ -350,70 +380,212 @@ class Simulation:
         gpe = obj.shape.mass * g * height
         return gpe
 
-    def __draw_vectors(self, obj, vector, scale_factor, colour, units):
-        vector_x = vector[0]
-        vector_y = vector[1]
+    # how each kind of vector is drawn: arrow length in pixels per unit, arrow colour, label text colour, units
+    __VECTOR_STYLES = {
+        "velocity": (10, "blue", (0, 0, 139), "m/s"),
+        "force": (0.1, "red", (150, 0, 0), "N"),
+        "weight": (0.1, "grey", (60, 60, 60), "N"),
+    }
+    # an object does not appear to be moving or have a force exerted upon it at a velocity or force smaller than
+    # this, so a smaller component gets no arrowhead and no label
+    __SMALLEST_SHOWN_COMPONENT = 0.0001
+    # a component that is shown is never drawn shorter than this, in pixels, so its direction can always be seen
+    # (e.g. a 2 kg ball's weight would otherwise be 2 pixels long); its label still gives the real value
+    __SHORTEST_ARROW = 20
+    __ARROWHEAD_SIZE = 10
+    __ARROW_HALF_WIDTH = 3  # arrows are drawn 5 pixels wide
+    __LABEL_PADDING = (5, 2)  # space around the text inside a label's background, in pixels
+    __LABEL_GAP = 4  # space between a label and the arrow tip, the object or another label, in pixels
+    __LABEL_BACKGROUND = (255, 255, 255, 215)  # white and slightly see-through, so labels read well on the grid
 
-        SCALE_FACTOR = scale_factor
+    def __draw_vectors(self, obj, drawing):
+        """Draw the arrows and labels for one kind of vector on obj: "velocity", or "force" (the applied force and
+        the weight). Labels are placed for every vector shown on obj, so velocity and force labels never overlap."""
+        vectors = self.__shown_vectors(obj, drawing)
+        kinds_drawn = ("velocity",) if drawing == "velocity" else ("force", "weight")
+        centre = obj.body.position
 
-        # define coordinates for the endpoints of the vector stored in tuples
-        horizontal_end_pos = (obj.body.position[0] + vector_x * SCALE_FACTOR, obj.body.position[1])
-        vertical_end_pos = (obj.body.position[0], obj.body.position[1] + vector_y * SCALE_FACTOR)
+        # each vector is drawn as its horizontal and vertical components
+        for kind, vector in vectors:
+            if kind not in kinds_drawn:
+                continue
+            colour = self.__VECTOR_STYLES[kind][1]
+            for axis in (0, 1):
+                end = list(centre)
+                end[axis] += self.__arrow_length(kind, vector[axis])
+                pygame.draw.line(self.window, colour, centre, end, 5)
+                if abs(vector[axis]) > self.__SMALLEST_SHOWN_COMPONENT:
+                    pygame.draw.polygon(self.window, colour, self.__arrowhead_points(end, axis, vector[axis]))
 
-        # draw vectors
-        pygame.draw.line(self.window, colour, obj.body.position, horizontal_end_pos, 5)
-        pygame.draw.line(self.window, colour, obj.body.position, vertical_end_pos, 5)
+        font = pygame.font.SysFont("Calibre", 28)  # font and font size
+        for kind, text, rect in self.__place_vector_labels(obj, vectors, font):
+            if kind in kinds_drawn:
+                self.__draw_vector_label(font, kind, text, rect)
 
-        # arrowheads
-        arrowhead_size = 10
-        if abs(vector_x) > 0.0001:
-            # object does not appear to be moving or have a force exerted upon it
-            # at a velocity or force smaller than this
-            if vector_x > 0.0001:
-                horizontal_arrowhead_points = [(horizontal_end_pos[0], horizontal_end_pos[1] - arrowhead_size),
-                                               (horizontal_end_pos[0] + arrowhead_size, horizontal_end_pos[1]),
-                                               (horizontal_end_pos[0], horizontal_end_pos[1] + arrowhead_size)]
-            else:
-                horizontal_arrowhead_points = [(horizontal_end_pos[0], horizontal_end_pos[1] - arrowhead_size),
-                                               (horizontal_end_pos[0] - arrowhead_size, horizontal_end_pos[1]),
-                                               (horizontal_end_pos[0], horizontal_end_pos[1] + arrowhead_size)]
+    def __arrow_length(self, kind, value):
+        """The length in pixels of the arrow for one component of a vector (negative for left or up): in proportion
+        to the value, but at least __SHORTEST_ARROW for a component big enough to be shown."""
+        length = value * self.__VECTOR_STYLES[kind][0]
+        if abs(value) > self.__SMALLEST_SHOWN_COMPONENT and abs(length) < self.__SHORTEST_ARROW:
+            length = self.__SHORTEST_ARROW if value > 0 else -self.__SHORTEST_ARROW
+        return length
 
-            pygame.draw.polygon(self.window, colour, horizontal_arrowhead_points)
+    def __shown_vectors(self, obj, drawing):
+        """Each vector shown on obj as (kind, (x, y)), in screen directions, in the order their labels are placed.
+        The kind being drawn now is included even if its arrows are switched off."""
+        vectors = []
+        if drawing == "velocity" or getattr(obj, "show_velocity_vectors", False):
+            vectors.append(("velocity", tuple(self.__pixels_to_metres(obj.body.velocity))))
+        if drawing == "force" or getattr(obj, "show_force_vectors", False):
+            # any forces that have been applied on the object, then the weight force acting on it
+            vectors.append(("force", (self.__pixels_to_metres(obj.force_x), self.__pixels_to_metres(obj.force_y))))
+            vectors.append(("weight", (0, obj.shape.mass * self.__pixels_to_metres(self.space.gravity[1]))))  # W = mg
+        return vectors
 
-            font = pygame.font.SysFont("Calibre", 28)  # font and font size
-            text = font.render(f"{abs(vector_x):.2f} {units}", True, "dark blue")  # show value to 2 decimal places
-            text_rect = text.get_rect(center=(horizontal_end_pos[0] + 20, horizontal_end_pos[1]))
-            self.window.blit(text, text_rect)
+    def __arrowhead_points(self, tip, axis, value):
+        """The corners of the arrowhead at the tip of an arrow along an axis, pointing the way of value's sign."""
+        size = self.__ARROWHEAD_SIZE
+        direction = 1 if value > 0 else -1
+        x, y = tip
+        if axis == 0:
+            return [(x, y - size), (x + direction * size, y), (x, y + size)]
+        return [(x - size, y), (x, y + direction * size), (x + size, y)]
 
-        # same logic for the vector in the y-direction
-        if abs(vector_y) > 0.0001:
-            if vector_y > 0.0001:
-                vertical_arrowhead_points = [(vertical_end_pos[0] - arrowhead_size, vertical_end_pos[1]),
-                                             (vertical_end_pos[0], vertical_end_pos[1] + arrowhead_size),
-                                             (vertical_end_pos[0] + arrowhead_size, vertical_end_pos[1])]
-            else:
-                vertical_arrowhead_points = [(vertical_end_pos[0] - arrowhead_size, vertical_end_pos[1]),
-                                             (vertical_end_pos[0], vertical_end_pos[1] - arrowhead_size),
-                                             (vertical_end_pos[0] + arrowhead_size, vertical_end_pos[1])]
-            pygame.draw.polygon(self.window, colour, vertical_arrowhead_points)
+    def __arrow_rects(self, centre, axis, length):
+        """Rectangles covering an arrow's line and its arrowhead, for an arrow along an axis (0 horizontal,
+        1 vertical) whose tip is length pixels from the centre (negative for left or up)."""
+        cx, cy = centre
+        size, half_width = self.__ARROWHEAD_SIZE, self.__ARROW_HALF_WIDTH
+        head_start = length if length > 0 else length - size  # the arrowhead reaches size pixels past the tip
+        if axis == 0:
+            line = pygame.Rect(round(cx + min(0, length)), round(cy - half_width), round(abs(length)), 2 * half_width)
+            head = pygame.Rect(round(cx + head_start), round(cy - size), size, 2 * size)
+        else:
+            line = pygame.Rect(round(cx - half_width), round(cy + min(0, length)), 2 * half_width, round(abs(length)))
+            head = pygame.Rect(round(cx - size), round(cy + head_start), 2 * size, size)
+        return [line, head]
 
-            font = pygame.font.SysFont("Calibre", 28)
-            text = font.render(f"{abs(vector_y):.2f} {units}", True, "dark blue")
-            text_rect = text.get_rect(center=(horizontal_end_pos[0], vertical_end_pos[1] + 20))
-            self.window.blit(text, text_rect)
+    @staticmethod
+    def __object_rect(obj):
+        """The screen rectangle the object covers, allowing for a block's rotation."""
+        body, shape = obj.body, obj.shape
+        if isinstance(shape, pymunk.Circle):
+            points = [body.local_to_world(shape.offset)]
+        else:  # a block: its corners
+            points = [body.local_to_world(vertex) for vertex in shape.get_vertices()]
+        border = shape.radius  # a ball's radius, or a block's rounded border
+        left = math.floor(min(p.x for p in points) - border)
+        top = math.floor(min(p.y for p in points) - border)
+        right = math.ceil(max(p.x for p in points) + border)
+        bottom = math.ceil(max(p.y for p in points) + border)
+        return pygame.Rect(left, top, right - left, bottom - top)
+
+    @staticmethod
+    def __reach(rect, centre, axis, direction):
+        """How far rect reaches from the centre along an axis (0 horizontal, 1 vertical), in the direction given
+        by the sign of direction."""
+        if axis == 0:
+            return rect.right - centre[0] if direction > 0 else centre[0] - rect.left
+        return rect.bottom - centre[1] if direction > 0 else centre[1] - rect.top
+
+    def __place_vector_labels(self, obj, vectors, font):
+        """Choose a rectangle for the label of each component that has an arrowhead.
+        Returns (kind, text, rect) for each, in placement order.
+
+        Each label goes just past the tip of its arrow, or just past the object if the arrow ends inside it,
+        and must stay clear of the object, every arrow and the labels placed before it."""
+        centre = (round(obj.body.position.x), round(obj.body.position.y))  # whole pixels, so rectangles line up
+        object_rect = self.__object_rect(obj)
+
+        components = []  # (kind, axis, value, arrow length in pixels)
+        obstacles = [object_rect]
+        for kind, vector in vectors:
+            for axis in (0, 1):
+                if abs(vector[axis]) > self.__SMALLEST_SHOWN_COMPONENT:
+                    length = self.__arrow_length(kind, vector[axis])
+                    components.append((kind, axis, vector[axis], length))
+                    obstacles += self.__arrow_rects(centre, axis, length)
+
+        labels = []
+        padding_x, padding_y = self.__LABEL_PADDING
+        for kind, axis, value, length in components:
+            units = self.__VECTOR_STYLES[kind][3]
+            text = f"{abs(value):.2f} {units}"  # show value to 2 decimal places
+            text_width, text_height = font.size(text)
+            size = (text_width + 2 * padding_x, text_height + 2 * padding_y)
+            # past the arrowhead, and past the object in case the arrow is shorter than the object
+            start = max(abs(length) + self.__ARROWHEAD_SIZE, self.__reach(object_rect, centre, axis, value))
+            rect = self.__find_label_spot(centre, axis, value, size, start + self.__LABEL_GAP, obstacles)
+            obstacles.append(rect)
+            labels.append((kind, text, rect))
+        return labels
+
+    def __find_label_spot(self, centre, axis, direction, size, start, obstacles):
+        """The nearest clear rectangle for a label beyond an arrow's tip, at least start pixels from the centre
+        along the arrow's axis, in the arrow's direction.
+
+        At each distance it tries the label centred on the arrow's line, then beside the line on either side. If
+        those are taken, it moves out to just past the next obstacle. Labels are kept on screen where possible:
+        one pushed back from the screen edge sits beside the arrow or, if that is taken, just past the object or
+        another label."""
+        gap = self.__LABEL_GAP
+        reaches = [self.__reach(rect, centre, axis, direction) + gap for rect in obstacles]
+        distances = sorted({start} | {reach for reach in reaches if reach > start})
+
+        # where the label can sit across the arrow's line (its top for a horizontal arrow, its left for a vertical
+        # one): on or beside the line, or else just past an obstacle, nearest the line first
+        width, height = size
+        cx, cy = centre
+        beside = self.__ARROWHEAD_SIZE + gap  # clear of another arrow's arrowhead or a label centred on the line
+        if axis == 0:
+            on_line = (cy - height / 2, cy - beside - height, cy + beside)  # centred, above, below
+            off_line = [rect.top - gap - height for rect in obstacles] + [rect.bottom + gap for rect in obstacles]
+            off_line.sort(key=lambda top: abs(top + height / 2 - cy))
+        else:
+            on_line = (cx - width / 2, cx + beside, cx - beside - width)  # centred, right, left
+            off_line = [rect.left - gap - width for rect in obstacles] + [rect.right + gap for rect in obstacles]
+            off_line.sort(key=lambda left: abs(left + width / 2 - cx))
+
+        screen = self.window.get_rect()
+        for across_positions, keep_on_screen in ((on_line, True), (off_line, True), (on_line, False)):
+            for distance in distances:
+                for across in across_positions:
+                    rect = self.__label_rect(centre, axis, direction, size, distance, across)
+                    if keep_on_screen:
+                        rect = rect.clamp(screen)
+                    # keep at least half the gap between the label and everything else
+                    if rect.inflate(gap, gap).collidelist(obstacles) == -1:
+                        return rect
+        # not reached: past the furthest obstacle, the spot centred on the line is always clear
+        return rect
+
+    @staticmethod
+    def __label_rect(centre, axis, direction, size, distance, across):
+        """A label's rectangle with its near edge distance pixels from the centre along an axis, in the given
+        direction, and its top (for a horizontal arrow) or left (for a vertical arrow) at across."""
+        width, height = size
+        if axis == 0:
+            left = centre[0] + distance if direction > 0 else centre[0] - distance - width
+            return pygame.Rect(round(left), round(across), width, height)
+        top = centre[1] + distance if direction > 0 else centre[1] - distance - height
+        return pygame.Rect(round(across), round(top), width, height)
+
+    def __draw_vector_label(self, font, kind, text, rect):
+        """Draw a label's text, in a darker shade of its arrow's colour, on a light rounded background."""
+        _, arrow_colour, text_colour, _ = self.__VECTOR_STYLES[kind]
+        label = pygame.Surface(rect.size, pygame.SRCALPHA)
+        pygame.draw.rect(label, self.__LABEL_BACKGROUND, label.get_rect(), border_radius=6)
+        pygame.draw.rect(label, arrow_colour, label.get_rect(), width=1, border_radius=6)
+        text_surface = font.render(text, True, text_colour)
+        label.blit(text_surface, text_surface.get_rect(center=label.get_rect().center))
+        self.window.blit(label, rect)
 
     def draw_velocity_vectors(self, obj):
-        velocity = self.__pixels_to_metres(obj.body.velocity)
-        self.__draw_vectors(obj, velocity, 10, "blue", "m/s")
+        self.__draw_vectors(obj, "velocity")
 
     def draw_force_vectors(self, obj):
-        # draw any forces that have been applied on the object
-        force = (self.__pixels_to_metres(obj.force_x), self.__pixels_to_metres(obj.force_y))
-        self.__draw_vectors(obj, force, 0.1, "red", "N")
-
-        # draw the weight force acting on the object
-        weight = (0, obj.shape.mass * self.__pixels_to_metres(self.space.gravity[1]))  # W = mg
-        self.__draw_vectors(obj, weight, 0.1, "grey", "N")
+        # draw any forces that have been applied on the object, and the weight force acting on it
+        self.__draw_vectors(obj, "force")
 
     def edit_gravitational_acceleration(self, acceleration):
         self.space.gravity = (0, self.__metres_to_pixels(acceleration))
@@ -445,142 +617,130 @@ class Simulation:
         self.FPS = 60
         self.DT = 1 / self.FPS
 
-    def save_as_project(self, project_name):
-        query = "SELECT * FROM SavedProjects WHERE project_name = %s AND userID = %s"
+    def __find_project_id(self, project_name):
+        # projects belong to a user, so only this user's projects count
+        query = "SELECT projectID FROM SavedProjects WHERE project_name = %s AND userID = %s LIMIT 1"
         cursor.execute(query, (project_name, self.username))
         existing_project = cursor.fetchone()
+        return existing_project[0] if existing_project else None
 
-        if existing_project:
-            # update existing record
-            update_query = "UPDATE SavedProjects SET FPS = %s, date_created = %s WHERE " \
-                           "project_name = %s AND userID = %s"
-            cursor.execute(update_query, (self.FPS, datetime.now(), project_name, self.username))
+    def project_exists(self, project_name):
+        # whether saving under this name would replace one of this user's saved projects
+        return self.__find_project_id(project_name) is not None
+
+    def save_as_project(self, project_name):
+        # saves the scene for this user, replacing any project of theirs with the same name (the save window
+        # asks first); it all saves or none of it does: on an error the database is left as it was, and the
+        # error is raised for the window to show
+        try:
+            project_id = self.__find_project_id(project_name)
+
+            if project_id is not None:
+                # update existing record
+                update_query = "UPDATE SavedProjects SET FPS = %s, date_created = %s WHERE projectID = %s"
+                cursor.execute(update_query, (self.FPS, datetime.now(), project_id))
+            else:
+                # insert new record
+                insert_query = "INSERT INTO SavedProjects (project_name, userID, FPS, date_created) " \
+                               "VALUES (%s, %s, %s, %s)"
+                cursor.execute(insert_query, (project_name, self.username, self.FPS, datetime.now()))
+                project_id = cursor.lastrowid
+
+            self.save_objects(project_id)
             db.commit()
-            print("[Updated project]")
-
-            project_id = existing_project[0]
-        else:
-            # insert new record
-            insert_query = "INSERT INTO SavedProjects (project_name, userID, FPS, date_created) " \
-                           "VALUES (%s, %s, %s, %s)"
-            cursor.execute(insert_query, (project_name, self.username, self.FPS, datetime.now()))
-            db.commit()
-            print("[Saved project]")
-
-            project_id = cursor.lastrowid
-
-        self.save_objects(project_id)
+        except Exception:
+            try:
+                db.rollback()
+            except Exception:
+                pass    # e.g. the connection has gone, which rolls back anyway; report the original error
+            raise
 
     def save_objects(self, project_id):
-        try:
-            # Delete existing objects associated with the project
-            delete_query = "DELETE FROM Objects WHERE projectID = %s"
-            cursor.execute(delete_query, (project_id,))
-            db.commit()
-            print("[Deleted existing objects]")
+        # part of save_as_project, which commits or rolls back: errors are raised, not caught here, so one
+        # object that fails to save can't leave the project saved without it
+        # Delete existing objects associated with the project
+        delete_query = "DELETE FROM Objects WHERE projectID = %s"
+        cursor.execute(delete_query, (project_id,))
 
-            # Insert objects
-            insert_ball_query = "INSERT INTO Objects (object_name, projectID, object_type, " \
-                                "position_x, position_y, velocity_x, velocity_y, force_x, force_y, " \
-                                "angle, mass, friction, elasticity, radius) " \
-                                "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)"
+        # Insert objects
+        insert_ball_query = "INSERT INTO Objects (object_name, projectID, object_type, " \
+                            "position_x, position_y, velocity_x, velocity_y, force_x, force_y, " \
+                            "angle, mass, friction, elasticity, radius) " \
+                            "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)"
 
-            insert_block_query = "INSERT INTO Objects (object_name, projectID, object_type, " \
-                                 "position_x, position_y, velocity_x, velocity_y, force_x, force_y, " \
-                                 "angle, mass, friction, elasticity, width, height) " \
-                                 "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)"
+        insert_block_query = "INSERT INTO Objects (object_name, projectID, object_type, " \
+                             "position_x, position_y, velocity_x, velocity_y, force_x, force_y, " \
+                             "angle, mass, friction, elasticity, width, height) " \
+                             "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)"
 
-            for obj in self.objects:
-                try:
-                    if obj.__class__.__name__ == "Ball":
-                        cursor.execute(insert_ball_query, (
-                            obj.name, project_id, "Ball",
-                            obj.body.position[0], obj.body.position[1],
-                            *self.__to_user(*obj.body.velocity),   # m/s, up positive
-                            *self.__to_user(obj.force_x, obj.force_y),  # N, up positive
-                            obj.body.angle, obj.body.mass,
-                            obj.shape.friction, obj.shape.elasticity,
-                            self.__pixels_to_metres(obj.radius)
-                        ))
-                        db.commit()
-                        print("[Inserted object]", obj.name)
-                    elif obj.__class__.__name__ == "Block":
-                        cursor.execute(insert_block_query, (
-                            obj.name, project_id, "Block",
-                            obj.body.position[0], obj.body.position[1],
-                            *self.__to_user(*obj.body.velocity),   # m/s, up positive
-                            *self.__to_user(obj.force_x, obj.force_y),  # N, up positive
-                            obj.body.angle, obj.body.mass,
-                            obj.shape.friction, obj.shape.elasticity,
-                            self.__pixels_to_metres(obj.size[0]), self.__pixels_to_metres(obj.size[1])
-                        ))
-                        db.commit()
-                        print("[Inserted object]", obj.name)
-                except Exception as e:
-                    db.rollback()
-                    print("Error inserting object:", e)
+        for obj in self.objects:
+            if obj.__class__.__name__ == "Ball":
+                cursor.execute(insert_ball_query, (
+                    obj.name, project_id, "Ball",
+                    obj.body.position[0], obj.body.position[1],
+                    *self.__to_user(*obj.body.velocity),   # m/s, up positive
+                    *self.__to_user(obj.force_x, obj.force_y),  # N, up positive
+                    obj.body.angle, obj.body.mass,
+                    obj.shape.friction, obj.shape.elasticity,
+                    self.__pixels_to_metres(obj.radius)
+                ))
+            elif obj.__class__.__name__ == "Block":
+                cursor.execute(insert_block_query, (
+                    obj.name, project_id, "Block",
+                    obj.body.position[0], obj.body.position[1],
+                    *self.__to_user(*obj.body.velocity),   # m/s, up positive
+                    *self.__to_user(obj.force_x, obj.force_y),  # N, up positive
+                    obj.body.angle, obj.body.mass,
+                    obj.shape.friction, obj.shape.elasticity,
+                    self.__pixels_to_metres(obj.size[0]), self.__pixels_to_metres(obj.size[1])
+                ))
 
-            # Insert cannons
-            insert_cannon_query = "INSERT INTO Objects (object_name, projectID, object_type, position_x) " \
-                                  "VALUES(%s, %s, %s, %s)"
-            for cannon in self.models:
-                if isinstance(cannon, Cannon):
-                    try:
-                        cursor.execute(insert_cannon_query, (cannon.name, project_id, 'Cannon', cannon.position_x))
-                        db.commit()
-                        print("[Inserted cannon]", cannon.name)
-                    except Exception as e:
-                        db.rollback()
-                        print("Error inserting cannon:", e)
-
-            print("[Objects saved successfully]")
-        except Exception as e:
-            print("Error saving objects:", e)
+        # Insert cannons
+        insert_cannon_query = "INSERT INTO Objects (object_name, projectID, object_type, position_x) " \
+                              "VALUES(%s, %s, %s, %s)"
+        for cannon in self.models:
+            if isinstance(cannon, Cannon):
+                cursor.execute(insert_cannon_query, (cannon.name, project_id, 'Cannon', cannon.position_x))
 
     def load_project(self, project_name):
-        try:
-            query = '''
-                SELECT o.object_name, o.object_type, o.position_x, o.position_y,
-                o.velocity_x, o.velocity_y, o.force_x, o.force_y, o.angle, o.mass, o.friction, o.elasticity,
-                o.radius, o.width, o.height
-            FROM Objects o
-            JOIN SavedProjects sp ON o.projectID = sp.projectID
-            WHERE sp.project_name = %s AND sp.userID = %s
-            '''
+        # adds this user's saved project to the scene; errors are raised for the saved projects page to show
+        query = '''
+            SELECT o.object_name, o.object_type, o.position_x, o.position_y,
+            o.velocity_x, o.velocity_y, o.force_x, o.force_y, o.angle, o.mass, o.friction, o.elasticity,
+            o.radius, o.width, o.height
+        FROM Objects o
+        JOIN SavedProjects sp ON o.projectID = sp.projectID
+        WHERE sp.project_name = %s AND sp.userID = %s
+        '''
 
-            cursor.execute(query, (project_name, self.username))
+        cursor.execute(query, (project_name, self.username))
 
-            # fetch the project data
-            project_data = cursor.fetchall()
+        # fetch the project data
+        project_data = cursor.fetchall()
 
-            # data processing
-            for row in project_data:
-                object_name, object_type, position_x, position_y, velocity_x, velocity_y, force_x, force_y, angle, \
-                mass, friction, elasticity, radius, width, height = row
+        # data processing
+        for row in project_data:
+            object_name, object_type, position_x, position_y, velocity_x, velocity_y, force_x, force_y, angle, \
+            mass, friction, elasticity, radius, width, height = row
 
-                object_data = {
-                    "object_name": object_name,
-                    "object": object_type,
-                    "position": (position_x, position_y),
-                    "initial_velocity_x": velocity_x,
-                    "initial_velocity_y": velocity_y,
-                    "force_x": force_x,
-                    "force_y": force_y,
-                    "angle": angle,
-                    "mass": mass,
-                    "friction": friction,
-                    "elasticity": elasticity,
-                    "radius": radius,
-                    "width": width,
-                    "height": height
-                }
+            object_data = {
+                "object_name": object_name,
+                "object": object_type,
+                "position": (position_x, position_y),
+                "initial_velocity_x": velocity_x,
+                "initial_velocity_y": velocity_y,
+                "force_x": force_x,
+                "force_y": force_y,
+                "angle": angle,
+                "mass": mass,
+                "friction": friction,
+                "elasticity": elasticity,
+                "radius": radius,
+                "width": width,
+                "height": height
+            }
 
-                if object_type == "Ball" or object_type == "Block":
-                    self.add_object(object_data, resolved=True)
-                elif object_type == "Cannon":
-                    self.add_cannon(position_x)
-
-            print("[Project loaded successfully]")
-
-        except Exception as e:
-            print("Error loading project:", e)
+            if object_type == "Ball" or object_type == "Block":
+                self.add_object(object_data, resolved=True)
+            elif object_type == "Cannon":
+                self.add_cannon(position_x)

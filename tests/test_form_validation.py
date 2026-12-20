@@ -1,12 +1,14 @@
-"""Invalid input in the simulator forms must be shown in the form, which stays open.
+"""The simulator forms take numbers in SI units, within limits, and show any problem in the form, which stays open.
 
-The forms are shown offscreen (QT_QPA_PLATFORM=offscreen, set in conftest.py) and driven
-by clicking their buttons, so the code sees the same sender() as in the app.
+The forms are shown offscreen (QT_QPA_PLATFORM=offscreen, set in conftest.py) and driven by typing into their
+boxes and clicking their buttons, so the code sees the same sender() as in the app.
 """
 import pytest
+from PyQt5.QtCore import Qt
+from PyQt5.QtTest import QTest
 from PyQt5.QtWidgets import QApplication
 
-from helpers import ball_data
+from helpers import PIXELS_PER_METRE, ball_data, velocity_m
 
 
 @pytest.fixture(scope="module")
@@ -23,6 +25,13 @@ class Recorder:
     def __call__(self, *args, **kwargs):
         self.calls.append((args, kwargs))
         return self.result
+
+
+def type_into(box, text):
+    """Replace a box's text by typing, as a user would. Keys the box doesn't accept are ignored, as in the app."""
+    box.selectAll()
+    QTest.keyClick(box, Qt.Key_Backspace)
+    QTest.keyClicks(box, text)
 
 
 # ---- Add-object form ------------------------------------------------------------------
@@ -46,35 +55,11 @@ def add_form(qapp, sim, monkeypatch):
     yield open_form
 
 
-@pytest.mark.parametrize("field, value, message", [
-    ("mass", "abc", "Mass must be a number"),
-    ("mass", "", "Mass must be a number"),
-    ("mass", "0", "Mass must be greater than 0"),
-    ("elasticity", "1.5", "Elasticity must be between 0 and 1"),
-    ("friction", "-1", "Friction must be greater than or equal to 0"),
-    ("radius", "0", "Radius must be greater than 0"),
-    ("x", "fast", "Horizontal velocity must be a number"),
-    ("y", "up", "Vertical velocity must be a number"),
-    ("mass", "nan", "Mass must be a number"),     # float() accepts these, so they need their own check
-    ("mass", "inf", "Mass must be a number"),
-    ("y", "-inf", "Vertical velocity must be a number"),
-])
-def test_add_ball_invalid_input_keeps_form_open(add_form, field, value, message):
-    form = add_form("ball")
-    getattr(form, f"{field}_text_edit").setPlainText(value)
-    form.done_button.click()
-
-    assert form.isVisible()
-    assert message in form.invalid_label.text()
-    assert form.mouse.calls == []  # the user is not asked to click in the scene
-    assert form.add.calls == []
-
-
 def test_add_ball_valid_input(add_form):
     form = add_form("ball")
-    form.mass_text_edit.setPlainText("2")
-    form.x_text_edit.setPlainText("3")
-    form.y_text_edit.setPlainText("-1")
+    type_into(form.mass_spinbox, "2")
+    type_into(form.x_spinbox, "3")
+    type_into(form.y_spinbox, "-1")
     form.done_button.click()
 
     assert not form.isVisible()
@@ -86,37 +71,154 @@ def test_add_ball_valid_input(add_form):
                     "radius": 1.0, "initial_velocity_x": 3.0, "initial_velocity_y": -1.0}
 
 
-def test_add_ball_at_an_angle_checks_that_tabs_fields(add_form):
+def test_add_block_valid_input(add_form):
+    form = add_form("block")
+    type_into(form.width_spinbox, "2.5")
+    type_into(form.height_spinbox, "0.4")
+    type_into(form.elasticity_spinbox, "0.8")
+    type_into(form.friction_spinbox, "1.2")
+    form.done_button.click()
+
+    assert not form.isVisible()
+    (data,), kwargs = form.add.calls[0]
+    assert kwargs == {"resolved": True}
+    assert data == {"object": "block", "mass": 50.0, "elasticity": 0.8, "friction": 1.2, "position": (400, 300),
+                    "width": 2.5, "height": 0.4, "initial_velocity_x": 0.0, "initial_velocity_y": 0.0}
+
+
+def test_add_ball_at_an_angle_uses_that_tabs_boxes(add_form):
     form = add_form("ball")
-    form.x_text_edit.setPlainText("ignored on this tab")
-    form.angle_text_edit.setPlainText("steep")
-    form.done_button_2.click()
-
-    assert form.isVisible()
-    assert "Angle must be a number" in form.invalid_label.text()
-    assert form.mouse.calls == [] and form.add.calls == []
-
-    form.angle_text_edit.setPlainText("30")
-    form.velocity_text_edit.setPlainText("5")
+    type_into(form.x_spinbox, "9")  # on the other tab, so not used
+    type_into(form.velocity_spinbox, "5")
+    type_into(form.angle_spinbox, "-30")
     form.done_button_2.click()
 
     assert not form.isVisible()
-    assert form.invalid_label.text() == ""  # cleared once the input is valid
     (data,), kwargs = form.add.calls[0]
     assert kwargs == {"resolved": False}
-    assert data["initial_velocity"] == 5.0 and data["velocity_angle"] == 30.0
+    assert data["initial_velocity"] == 5.0 and data["velocity_angle"] == -30.0
     assert "initial_velocity_x" not in data
 
 
-@pytest.mark.parametrize("field, message", [("width", "Width"), ("height", "Height")])
-def test_add_block_invalid_size(add_form, field, message):
-    form = add_form("block")
-    getattr(form, f"{field}_text_edit").setPlainText("-2")
+def test_added_objects_have_the_sizes_and_velocity_entered_in_si_units(qapp, sim, monkeypatch):
+    # the form passes metres and m/s with up positive; the simulation turns them into pixels with y down
+    from SimulationTabs.object_tab import AddObjectWindow
+
+    monkeypatch.setattr(sim, "get_mouse_position", lambda: (400, 300))
+
+    form = AddObjectWindow("ball", sim)
+    form.show()
+    type_into(form.radius_spinbox, "0.5")
+    type_into(form.x_spinbox, "2")
+    type_into(form.y_spinbox, "3")
+    form.done_button.click()
+    ball = sim.objects[-1]
+    assert ball.radius == 0.5 * PIXELS_PER_METRE
+    assert velocity_m(ball) == pytest.approx((2, 3))  # moving up and to the right
+
+    form = AddObjectWindow("block", sim)
+    form.show()
+    type_into(form.width_spinbox, "2")
+    type_into(form.height_spinbox, "0.5")
+    type_into(form.velocity_spinbox, "4")
+    type_into(form.angle_spinbox, "90")
+    form.done_button_2.click()
+    block = sim.objects[-1]
+    assert block.size == (2 * PIXELS_PER_METRE, 0.5 * PIXELS_PER_METRE)
+    assert velocity_m(block) == pytest.approx((0, 4))  # straight up
+
+
+@pytest.mark.parametrize("obj, field, minimum, maximum", [
+    ("ball", "mass", 0.001, 10000),
+    ("ball", "elasticity", 0, 1),
+    ("ball", "friction", 0, 5),
+    ("ball", "radius", 0.1, 5),
+    ("block", "width", 0.1, 30),
+    ("block", "height", 0.1, 12),
+    ("ball", "x", -50, 50),
+    ("ball", "y", -50, 50),
+    ("ball", "velocity", 0, 50),
+    ("ball", "angle", -360, 360),
+])
+def test_add_object_limits(add_form, obj, field, minimum, maximum):
+    form = add_form(obj)  # keep the form, or Qt deletes it and its boxes
+    box = getattr(form, f"{field}_spinbox")
+    assert (box.minimum(), box.maximum()) == (minimum, maximum)
+
+    box.setValue(maximum + 1)
+    assert box.value() == maximum
+    box.setValue(minimum - 1)
+    assert box.value() == minimum
+
+
+def test_add_object_defaults(add_form):
+    ball, block = add_form("ball"), add_form("block")
+    assert (ball.mass_spinbox.value(), ball.elasticity_spinbox.value(), ball.friction_spinbox.value()) == (50, 0.5, 0.5)
+    assert ball.radius_spinbox.value() == 1
+    assert (block.width_spinbox.value(), block.height_spinbox.value()) == (1, 1)
+    assert ball.mass_spinbox.text() == "50" and ball.elasticity_spinbox.text() == "0.5"  # no trailing zeros
+
+
+@pytest.mark.parametrize("typed, left", [
+    ("abc", ""), ("nan", ""), ("inf", ""), ("-inf", ""),  # letters, and a minus sign where the minimum is above 0
+    ("1e5", "15"),
+    ("50000", "5000"),  # a digit that would take it over 10000 kg
+])
+def test_only_numbers_within_the_limits_can_be_typed(add_form, typed, left):
+    form = add_form("ball")
+    type_into(form.mass_spinbox, typed)
+    assert form.mass_spinbox.text() == left
+
+
+@pytest.mark.parametrize("obj, field, typed, message", [
+    ("ball", "mass", "0", "Mass must be a number between 0.001 and 10000 kg"),
+    ("ball", "mass", "", "Mass must be a number between 0.001 and 10000 kg"),
+    ("ball", "elasticity", "", "Elasticity must be a number between 0 and 1"),
+    ("ball", "radius", "0.0", "Radius must be a number between 0.1 and 5 m"),
+    ("block", "height", "0", "Height must be a number between 0.1 and 12 m"),
+    ("ball", "y", "-", "Vertical velocity must be a number between -50 and 50 m/s"),
+])
+def test_add_object_unfinished_number_keeps_form_open(add_form, obj, field, typed, message):
+    form = add_form(obj)
+    type_into(getattr(form, f"{field}_spinbox"), typed)
     form.done_button.click()
 
     assert form.isVisible()
-    assert f"{message} must be greater than 0" in form.invalid_label.text()
-    assert form.mouse.calls == [] and form.add.calls == []
+    assert form.invalid_label.text() == message
+    assert form.mouse.calls == []  # the user is not asked to click in the scene
+    assert form.add.calls == []
+
+
+def test_add_object_message_clears_once_the_number_is_fixed(add_form):
+    form = add_form("ball")
+    type_into(form.angle_spinbox, "-")
+    form.done_button_2.click()
+    assert form.isVisible()
+    assert form.invalid_label.text() == "Angle must be a number between -360 and 360°"
+
+    type_into(form.angle_spinbox, "45")
+    form.done_button_2.click()
+    assert not form.isVisible()
+    assert form.invalid_label.text() == ""
+    (data,), kwargs = form.add.calls[0]
+    assert data["velocity_angle"] == 45.0
+
+
+def test_unfinished_number_is_kept_when_the_box_loses_focus(add_form, qapp):
+    # on Windows, clicking Done takes the focus first; Qt would then quietly put the last valid number back
+    form = add_form("ball")
+    QApplication.setActiveWindow(form)
+    form.mass_spinbox.setFocus()
+    type_into(form.mass_spinbox, "0")
+    form.elasticity_spinbox.setFocus()  # the focus moves, as when Done takes it
+    qapp.processEvents()
+    assert not form.mass_spinbox.hasFocus()
+
+    assert form.mass_spinbox.text() == "0"
+    form.done_button.click()
+    assert form.isVisible()
+    assert form.invalid_label.text() == "Mass must be a number between 0.001 and 10000 kg"
+    assert form.add.calls == []
 
 
 def test_add_object_unexpected_error_reopens_form(add_form, sim, monkeypatch):
@@ -146,25 +248,27 @@ def force_form(qapp, sim, monkeypatch):
     return form
 
 
-def test_apply_force_invalid_input_keeps_form_open(force_form):
-    force_form.x_text_edit.setPlainText("lots")
+def test_apply_force_horizontal_and_vertical(force_form):
+    type_into(force_form.x_spinbox, "5")
+    type_into(force_form.y_spinbox, "-2.5")
     force_form.done_button.click()
 
-    assert force_form.isVisible()
-    assert "Horizontal force must be a number" in force_form.invalid_label.text()
-    assert force_form.apply.calls == []
+    assert not force_form.isVisible()
+    (obj, data), kwargs = force_form.apply.calls[0]
+    assert (data["force_x"], data["force_y"]) == (5.0, -2.5)
+    assert kwargs == {"resolved": True}
 
 
-def test_apply_force_at_an_angle_invalid_then_valid(force_form):
-    force_form.force_text_edit.setPlainText("10")
-    force_form.angle_text_edit.setPlainText("north")
+def test_apply_force_at_an_angle_unfinished_then_valid(force_form):
+    type_into(force_form.force_spinbox, "10")
+    type_into(force_form.angle_spinbox, "")
     force_form.done_button_2.click()
 
     assert force_form.isVisible()
-    assert "Angle must be a number" in force_form.invalid_label.text()
+    assert force_form.invalid_label.text() == "Angle must be a number between -360 and 360°"
     assert force_form.apply.calls == []
 
-    force_form.angle_text_edit.setPlainText("45")
+    type_into(force_form.angle_spinbox, "45")
     force_form.done_button_2.click()
 
     assert not force_form.isVisible()
@@ -174,21 +278,61 @@ def test_apply_force_at_an_angle_invalid_then_valid(force_form):
     assert kwargs == {"resolved": False}
 
 
-def test_apply_force_empty_boxes_count_as_zero(force_form):
-    force_form.x_text_edit.setPlainText("5")
+def test_apply_force_boxes_start_at_zero(force_form):
+    type_into(force_form.x_spinbox, "5")
     force_form.done_button.click()
 
-    assert not force_form.isVisible()
     (obj, data), kwargs = force_form.apply.calls[0]
     assert (data["force_x"], data["force_y"]) == (5.0, 0.0)
-    assert kwargs == {"resolved": True}
+
+
+def test_apply_force_unfinished_number_keeps_form_open(force_form):
+    type_into(force_form.x_spinbox, "-")
+    force_form.done_button.click()
+
+    assert force_form.isVisible()
+    assert force_form.invalid_label.text() == "Horizontal force must be a number between -10000 and 10000 N"
+    assert force_form.apply.calls == []
+
+
+@pytest.mark.parametrize("field, minimum, maximum", [
+    ("x", -10000, 10000), ("y", -10000, 10000), ("force", 0, 10000), ("angle", -360, 360),
+])
+def test_apply_force_limits(force_form, field, minimum, maximum):
+    box = getattr(force_form, f"{field}_spinbox")
+    assert (box.minimum(), box.maximum()) == (minimum, maximum)
+
+
+def test_apply_force_error_keeps_form_open(force_form, sim, monkeypatch):
+    def fail(obj, data, resolved):
+        raise RuntimeError("object has gone")
+
+    monkeypatch.setattr(sim, "apply_force_to_object", fail)
+    force_form.done_button.click()
+
+    assert force_form.isVisible()
+    assert force_form.invalid_label.text() == "Could not apply the force: object has gone"
+
+
+def test_applied_force_is_in_newtons_with_up_positive(qapp, sim):
+    from SimulationTabs.scene_object_properties_tab import ForceInput
+
+    sim.add_object(ball_data(), resolved=True)
+    ball = sim.objects[-1]
+    form = ForceInput(sim, ball)
+    form.show()
+    type_into(form.y_spinbox, "10")
+    form.done_button.click()
+
+    # stored in the engine's units: pixels with y pointing down
+    assert (ball.force_x, ball.force_y) == (0, -10 * PIXELS_PER_METRE)
 
 
 # ---- Projectile input form ------------------------------------------------------------
 
 class FakeCannon:
-    def __init__(self):
-        self.angle, self.rotations = 0, []
+    def __init__(self, angle=0):
+        self.angle, self.rotations = angle, []
 
     def rotate_cannon(self, angle):
         self.rotations.append(angle)
@@ -201,53 +345,104 @@ def projectile_form(qapp, sim, monkeypatch):
 
     launch = Recorder()
     monkeypatch.setattr(sim, "launch_projectile", launch)
-    cannon = FakeCannon()
-    form = ProjectileInput(sim, cannon, projectile="projectile")
+
+    def open_form(cannon_angle=0):
+        cannon = FakeCannon(cannon_angle)
+        form = ProjectileInput(sim, cannon, projectile="projectile")
+        form.show()
+        form.cannon, form.launch = cannon, launch
+        return form
+
+    return open_form
+
+
+def test_projectile_rotates_and_launches(projectile_form):
+    form = projectile_form()
+    type_into(form.angle_spinbox, "30")
+    type_into(form.initial_velocity_spinbox, "12")
+    form.confirm_button_box.accepted.emit()
+
+    assert not form.isVisible()
+    assert form.invalid_label.text() == ""
+    assert form.cannon.rotations == [30.0]
+    assert form.launch.calls == [(("projectile", 30.0, 12.0), {})]
+
+
+def test_projectile_angle_starts_at_the_cannons_angle_and_is_not_redrawn_if_unchanged(projectile_form):
+    form = projectile_form(cannon_angle=60)
+    assert form.angle_spinbox.value() == 60
+
+    type_into(form.initial_velocity_spinbox, "8")
+    form.confirm_button_box.accepted.emit()
+
+    assert form.cannon.rotations == []  # redrawing the cannon is slow, so it's skipped
+    assert form.launch.calls == [(("projectile", 60, 8.0), {})]
+
+
+def test_projectile_zero_velocity_only_rotates(projectile_form):
+    form = projectile_form()
+    type_into(form.angle_spinbox, "45")
+    type_into(form.initial_velocity_spinbox, "0")
+    form.confirm_button_box.accepted.emit()
+
+    assert not form.isVisible()
+    assert form.cannon.rotations == [45.0]
+    assert form.launch.calls == []
+
+
+
+def test_projectile_launches_at_10_m_s_by_default(projectile_form):
+    form = projectile_form()
+    type_into(form.angle_spinbox, "45")
+    form.confirm_button_box.accepted.emit()
+
+    assert not form.isVisible()
+    assert len(form.launch.calls) == 1
+    (projectile, angle, speed), _ = form.launch.calls[0]
+    assert (angle, speed) == (45.0, 10.0)
+
+def test_projectile_unfinished_velocity_changes_nothing(projectile_form):
+    form = projectile_form()
+    type_into(form.angle_spinbox, "30")
+    type_into(form.initial_velocity_spinbox, "")
+    form.confirm_button_box.accepted.emit()
+
+    assert form.isVisible()
+    assert form.invalid_label.text() == "Initial velocity must be a number between 0 and 50 m/s"
+    assert form.cannon.rotations == []  # the cannon is not half-updated
+    assert form.launch.calls == []
+
+
+@pytest.mark.parametrize("field, minimum, maximum", [("angle", 0, 90), ("initial_velocity", 0, 50)])
+def test_projectile_limits(projectile_form, field, minimum, maximum):
+    form = projectile_form()
+    box = getattr(form, f"{field}_spinbox")
+    assert (box.minimum(), box.maximum()) == (minimum, maximum)
+
+
+def test_projectile_launch_error_keeps_form_open(projectile_form, sim, monkeypatch):
+    def fail(projectile, angle, initial_velocity):
+        raise RuntimeError("no projectile loaded")
+
+    form = projectile_form()
+    monkeypatch.setattr(sim, "launch_projectile", fail)
+    type_into(form.initial_velocity_spinbox, "10")
+    form.confirm_button_box.accepted.emit()
+
+    assert form.isVisible()
+    assert form.invalid_label.text() == "Could not launch the projectile: no projectile loaded"
+
+
+def test_projectile_launches_in_metres_per_second_with_up_positive(qapp, sim):
+    from SimulationTabs.projectile_input_tab import ProjectileInput
+
+    sim.add_cannon(800)
+    cannon, projectile = sim.models[-1], sim.objects[-1]
+    form = ProjectileInput(sim, cannon, projectile)
     form.show()
-    form.cannon, form.launch = cannon, launch
-    return form
+    type_into(form.angle_spinbox, "90")
+    type_into(form.initial_velocity_spinbox, "12")
+    form.confirm_button_box.accepted.emit()
 
-
-def test_projectile_invalid_velocity_changes_nothing(projectile_form):
-    projectile_form.angle_text_edit.setPlainText("30")
-    projectile_form.initial_velocity_text_edit.setPlainText("quick")
-    projectile_form.confirm_button_box.accepted.emit()
-
-    assert projectile_form.isVisible()
-    assert "Initial velocity must be a number" in projectile_form.invalid_label.text()
-    assert projectile_form.cannon.rotations == []  # the cannon is not half-updated
-    assert projectile_form.launch.calls == []
-
-
-def test_projectile_valid_input(projectile_form):
-    projectile_form.angle_text_edit.setPlainText("wide")
-    projectile_form.confirm_button_box.accepted.emit()
-    assert "Angle must be a number" in projectile_form.invalid_label.text()
-
-    projectile_form.angle_text_edit.setPlainText("30")
-    projectile_form.initial_velocity_text_edit.setPlainText("12")
-    projectile_form.confirm_button_box.accepted.emit()
-
-    assert not projectile_form.isVisible()
-    assert projectile_form.invalid_label.text() == ""
-    assert projectile_form.cannon.rotations == [30.0]
-    assert projectile_form.launch.calls == [(("projectile", 30.0, 12.0), {})]
-
-
-def test_apply_force_rejects_nan(force_form):
-    force_form.x_text_edit.setPlainText("nan")
-    force_form.done_button.click()
-
-    assert force_form.isVisible()
-    assert "Horizontal force must be a number" in force_form.invalid_label.text()
-    assert force_form.apply.calls == []
-
-
-def test_projectile_rejects_infinite_velocity(projectile_form):
-    projectile_form.angle_text_edit.setPlainText("30")
-    projectile_form.initial_velocity_text_edit.setPlainText("inf")
-    projectile_form.confirm_button_box.accepted.emit()
-
-    assert projectile_form.isVisible()
-    assert "Initial velocity must be a number" in projectile_form.invalid_label.text()
-    assert projectile_form.launch.calls == []
+    assert cannon.angle == 90
+    assert velocity_m(projectile) == pytest.approx((0, 12))  # straight up

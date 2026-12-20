@@ -1,0 +1,416 @@
+"""Saving and opening projects: asking before replacing one, and showing what happened.
+
+The app's queries run on an in-memory SQLite database standing in for MySQL, so a failed save
+can be checked for leaving the saved project exactly as it was.
+"""
+import sqlite3
+from datetime import datetime
+
+import mysql.connector
+import pytest
+from PyQt5 import QtWidgets
+
+from conftest import PROJECT_ROOT
+from helpers import ball_data, block_data
+
+SCHEMA = """
+CREATE TABLE SavedProjects(
+    projectID INTEGER PRIMARY KEY AUTOINCREMENT,
+    project_name TEXT NOT NULL,
+    userID TEXT NOT NULL,
+    FPS INT DEFAULT 60,
+    date_created TEXT);
+CREATE TABLE Objects(
+    objectID INTEGER PRIMARY KEY AUTOINCREMENT,
+    object_name TEXT NOT NULL,
+    projectID INT NOT NULL,
+    object_type TEXT NOT NULL,
+    position_x REAL NOT NULL, position_y REAL,
+    velocity_x REAL, velocity_y REAL, force_x REAL, force_y REAL,
+    angle REAL, mass REAL, friction REAL, elasticity REAL,
+    radius REAL, width REAL, height REAL,
+    UNIQUE(object_name, projectID));
+"""
+
+
+class SqliteCursor:
+    """Runs the app's MySQL queries on SQLite. Set `fail_on` to make matching queries fail as MySQL would."""
+
+    def __init__(self, connection):
+        self._cursor = connection.cursor()
+        self.fail_on = None     # e.g. "INSERT INTO OBJECTS"
+        self.fail_after = 0     # let this many matching queries succeed first
+
+    def execute(self, query, params=()):
+        if self.fail_on and self.fail_on in " ".join(query.split()).upper():
+            if self.fail_after == 0:
+                raise mysql.connector.errors.OperationalError(msg="Lost connection to MySQL server", errno=2013)
+            self.fail_after -= 1
+        params = [str(p) if isinstance(p, datetime) else p for p in params]
+        self._cursor.execute(query.replace("%s", "?"), params)
+
+    def fetchone(self):
+        return self._cursor.fetchone()
+
+    def fetchall(self):
+        return self._cursor.fetchall()
+
+    @property
+    def lastrowid(self):
+        return self._cursor.lastrowid
+
+
+@pytest.fixture
+def database(monkeypatch):
+    """Point saving, loading and the saved projects list at a fresh SQLite database."""
+    import simulation
+    import Pages.saved_projects_page
+
+    connection = sqlite3.connect(":memory:")
+    connection.executescript(SCHEMA)
+    cursor = SqliteCursor(connection)
+    monkeypatch.setattr(simulation, "cursor", cursor)
+    monkeypatch.setattr(simulation, "db", connection)
+    monkeypatch.setattr(Pages.saved_projects_page, "cursor", cursor)
+    yield cursor
+    connection.close()
+
+
+def saved_projects(database):
+    database.execute("SELECT project_name, userID FROM SavedProjects ORDER BY projectID")
+    return database.fetchall()
+
+
+def saved_object_names(database, project_name):
+    database.execute("SELECT o.object_name FROM Objects o JOIN SavedProjects sp ON o.projectID = sp.projectID "
+                     "WHERE sp.project_name = %s ORDER BY o.object_name", (project_name,))
+    return [row[0] for row in database.fetchall()]
+
+
+def user_objects(sim):
+    """The balls and blocks a user added (not the platform or the projectile in a cannon)."""
+    return [obj for obj in sim.objects if obj.__class__.__name__ in ("Ball", "Block")]
+
+
+# ---- Simulation ---------------------------------------------------------------------------
+
+def test_project_exists_only_for_the_same_name_and_user(make_sim, database):
+    sim = make_sim()
+    assert not sim.project_exists("Lab 1")
+
+    sim.save_as_project("Lab 1")
+    assert sim.project_exists("Lab 1")
+    assert not sim.project_exists("Lab 2")
+
+    other_user = make_sim()
+    other_user.username = "someone else"
+    assert not other_user.project_exists("Lab 1")   # projects belong to a user
+
+
+def test_saving_under_an_existing_name_replaces_that_project(make_sim, database):
+    sim = make_sim()
+    sim.add_object(ball_data(), resolved=True)
+    sim.save_as_project("Lab 1")
+    first_ball = user_objects(sim)[0].name
+
+    sim.add_object(block_data(), resolved=True)
+    sim.save_as_project("Lab 1")
+
+    assert saved_projects(database) == [("Lab 1", "tester")]   # replaced, not saved twice
+    assert saved_object_names(database, "Lab 1") == sorted([first_ball, user_objects(sim)[1].name])
+
+
+def test_failed_save_leaves_the_saved_project_as_it_was(make_sim, database):
+    sim = make_sim()
+    sim.add_object(ball_data(), resolved=True)
+    sim.save_as_project("Lab 1")
+    before = saved_object_names(database, "Lab 1")
+
+    sim.add_object(block_data(), resolved=True)
+    database.fail_on, database.fail_after = "INSERT INTO OBJECTS", 1   # the second object fails
+    with pytest.raises(mysql.connector.Error):
+        sim.save_as_project("Lab 1")
+
+    database.fail_on = None
+    assert saved_object_names(database, "Lab 1") == before
+
+
+def test_failed_save_of_a_new_project_saves_nothing(make_sim, database):
+    sim = make_sim()
+    sim.add_object(ball_data(), resolved=True)
+    database.fail_on = "INSERT INTO OBJECTS"
+    with pytest.raises(mysql.connector.Error):
+        sim.save_as_project("Lab 1")
+
+    database.fail_on = None
+    assert saved_projects(database) == []
+    assert not sim.project_exists("Lab 1")
+
+
+def test_saved_project_opens_with_its_objects(make_sim, database):
+    sim = make_sim()
+    sim.add_object(ball_data(position=(300, 300)), resolved=True)
+    sim.add_object(block_data(position=(900, 300)), resolved=True)
+    sim.save_as_project("Lab 1")
+
+    loaded = make_sim()
+    loaded.load_project("Lab 1")
+    assert sorted(obj.__class__.__name__ for obj in user_objects(loaded)) == ["Ball", "Block"]
+
+
+def test_failed_open_raises_instead_of_printing(make_sim, database):
+    sim = make_sim()
+    sim.save_as_project("Lab 1")
+    database.fail_on = "FROM OBJECTS"
+    with pytest.raises(mysql.connector.Error):
+        sim.load_project("Lab 1")
+
+
+# ---- Save window --------------------------------------------------------------------------
+
+@pytest.fixture
+def app():
+    return QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+
+
+@pytest.fixture
+def dialogs(monkeypatch):
+    """Record message boxes instead of showing them. Set `answer` to the button to click when asked."""
+    class Dialogs:
+        answer = "Cancel"
+        questions, information, warnings = [], [], []
+
+    shown = Dialogs()
+
+    def exec_(box):
+        shown.questions.append({"title": box.windowTitle(), "text": box.text(),
+                                "buttons": [b.text() for b in box.buttons()],
+                                "default": box.defaultButton().text() if box.defaultButton() else None})
+        next(b for b in box.buttons() if b.text() == shown.answer).click()
+
+    monkeypatch.setattr(QtWidgets.QMessageBox, "exec_", exec_)
+    monkeypatch.setattr(QtWidgets.QMessageBox, "information",
+                        lambda parent, title, text, *rest: shown.information.append((title, text)))
+    monkeypatch.setattr(QtWidgets.QMessageBox, "warning",
+                        lambda parent, title, text, *rest: shown.warnings.append((title, text)))
+    return shown
+
+
+def open_save_window(sim, name):
+    from SimulationTabs.save_project_tab import SaveProject
+
+    window = SaveProject(sim)
+    window.show()
+    window.project_name_input.setText(name)
+    return window
+
+
+def click_save(window):
+    window.save_button_box.button(QtWidgets.QDialogButtonBox.Save).click()
+
+
+def test_new_project_saves_without_asking_and_says_so(app, sim, database, dialogs):
+    window = open_save_window(sim, "Lab 1")
+    click_save(window)
+
+    assert dialogs.questions == []
+    assert saved_projects(database) == [("Lab 1", "tester")]
+    assert dialogs.information == [("Project saved", "Saved 'Lab 1'.")]
+    assert not window.isVisible()
+
+
+def test_pressing_enter_in_the_name_box_saves(app, sim, database, dialogs):
+    from PyQt5.QtCore import Qt
+    from PyQt5.QtTest import QTest
+
+    window = open_save_window(sim, "")
+    QTest.keyClicks(window.project_name_input, "Lab 1")
+    QTest.keyClick(window.project_name_input, Qt.Key_Return)  # a one-line box: Enter saves, no new line
+
+    assert saved_projects(database) == [("Lab 1", "tester")]
+    assert not window.isVisible()
+
+def test_simulator_shows_the_confirmation_in_its_message_bar(app, sim, database, dialogs):
+    from SimulationTabs.save_project_tab import SaveProject
+
+    shown = []
+    window = SaveProject(sim, on_saved=shown.append)  # the simulator passes its message bar
+    window.show()
+    window.project_name_input.setText("Lab 1")
+    click_save(window)
+
+    assert shown == ["Saved 'Lab 1'"]
+    assert dialogs.information == []    # no box to click OK on
+    assert not window.isVisible()
+
+def test_existing_name_asks_before_replacing(app, sim, database, dialogs):
+    sim.save_as_project("Lab 1")
+    window = open_save_window(sim, "Lab 1")
+    click_save(window)
+
+    assert len(dialogs.questions) == 1
+    question = dialogs.questions[0]
+    assert question["text"] == "Replace 'Lab 1'?"
+    assert sorted(question["buttons"]) == ["Cancel", "Replace"]  # Qt orders them as each platform expects
+    assert question["default"] == "Cancel"     # replacing can't be undone, so it isn't the default
+
+
+def test_cancel_keeps_the_saved_project_and_the_window(app, sim, database, dialogs):
+    sim.save_as_project("Lab 1")
+    sim.add_object(ball_data(), resolved=True)
+    window = open_save_window(sim, "Lab 1")
+    dialogs.answer = "Cancel"
+    click_save(window)
+
+    assert saved_object_names(database, "Lab 1") == []     # still the empty scene saved first
+    assert dialogs.information == []
+    assert window.isVisible()   # so another name can be chosen
+
+
+def test_replace_saves_over_the_project(app, sim, database, dialogs):
+    sim.save_as_project("Lab 1")
+    sim.add_object(ball_data(), resolved=True)
+    window = open_save_window(sim, "Lab 1")
+    dialogs.answer = "Replace"
+    click_save(window)
+
+    assert saved_projects(database) == [("Lab 1", "tester")]
+    assert saved_object_names(database, "Lab 1") == [user_objects(sim)[0].name]
+    assert dialogs.information == [("Project saved", "Saved 'Lab 1'.")]
+    assert not window.isVisible()
+
+
+def test_database_error_while_saving_is_shown_not_raised(app, sim, database, dialogs):
+    sim.add_object(ball_data(), resolved=True)
+    database.fail_on = "INSERT INTO OBJECTS"
+    window = open_save_window(sim, "Lab 1")
+    click_save(window)
+
+    assert dialogs.information == []
+    assert len(dialogs.warnings) == 1
+    title, text = dialogs.warnings[0]
+    assert title == "Couldn't save project"
+    assert "Couldn't save 'Lab 1'" in text
+    assert "MySQL" in text and "Lost connection to MySQL server" in text
+    assert window.isVisible()   # so saving can be tried again
+
+
+def test_database_error_while_checking_the_name_is_shown(app, sim, database, dialogs):
+    database.fail_on = "FROM SAVEDPROJECTS"
+    window = open_save_window(sim, "Lab 1")
+    click_save(window)
+
+    assert len(dialogs.warnings) == 1
+    assert dialogs.questions == [] and dialogs.information == []
+
+
+@pytest.mark.parametrize("name, message", [("", "Enter a project name"),
+                                           ("   \n", "Enter a project name"),
+                                           ("x" * 51, "Use 50 characters or fewer")])
+def test_unusable_names_are_explained_and_not_saved(app, sim, database, dialogs, name, message):
+    window = open_save_window(sim, name)
+    click_save(window)
+
+    assert window.invalid_label.text() == message
+    assert saved_projects(database) == []
+    assert window.isVisible()
+
+
+def test_name_is_saved_without_surrounding_spaces(app, sim, database, dialogs):
+    click_save(open_save_window(sim, "  Lab 1 \n"))
+    assert saved_projects(database) == [("Lab 1", "tester")]
+
+
+# ---- Saved projects page ------------------------------------------------------------------
+
+@pytest.fixture
+def stack(app):
+    return QtWidgets.QStackedWidget()
+
+
+def open_saved_projects_page(stack, monkeypatch, username="tester"):
+    from Pages.saved_projects_page import SavedProjectsPage
+
+    monkeypatch.chdir(PROJECT_ROOT)
+    return SavedProjectsPage(stack, username)
+
+
+def test_saved_projects_are_listed(make_sim, database, stack, monkeypatch):
+    make_sim().save_as_project("Lab 1")
+    page = open_saved_projects_page(stack, monkeypatch)
+
+    assert [page.project_list.item(i).text() for i in range(page.project_list.count())] == ["Lab 1"]
+    assert page.message_label.text() == ""
+    # the message sits over the list, so clicks must go through it to the list
+    clicked = page.childAt(page.project_list.geometry().center())
+    assert clicked is page.project_list or page.project_list.isAncestorOf(clicked)
+
+
+def test_no_saved_projects_says_so(database, stack, monkeypatch):
+    page = open_saved_projects_page(stack, monkeypatch)
+    assert page.message_label.text() == "No saved projects yet."
+
+
+def test_error_listing_projects_is_shown_on_the_page(database, stack, monkeypatch):
+    database.fail_on = "FROM SAVEDPROJECTS"
+    page = open_saved_projects_page(stack, monkeypatch)
+
+    assert page.project_list.count() == 0
+    assert "Couldn't load your saved projects" in page.message_label.text()
+    assert "Lost connection to MySQL server" in page.message_label.text()
+
+
+@pytest.fixture
+def simulator_window(window, monkeypatch):
+    """Opening a project creates the simulator's pygame window: use the test window, and keep it open."""
+    import pygame
+
+    closed = []
+    monkeypatch.setattr(pygame.display, "set_mode", lambda *args, **kwargs: window)
+    monkeypatch.setattr(pygame.display, "quit", lambda: closed.append(True))
+    return closed
+
+
+def test_opening_a_project_starts_the_simulator_with_it(make_sim, database, stack, dialogs, simulator_window,
+                                                        monkeypatch):
+    import Pages.saved_projects_page
+
+    sim = make_sim()
+    sim.add_object(ball_data(), resolved=True)
+    sim.save_as_project("Lab 1")
+    started = []
+    monkeypatch.setattr(Pages.saved_projects_page, "SimulatorPage",
+                        lambda simulation: type("Simulator", (), {"run": lambda self: started.append(simulation)})())
+
+    page = open_saved_projects_page(stack, monkeypatch)
+    stack.addWidget(page)
+    stack.show()
+    page.project_list.itemClicked.emit(page.project_list.item(0))
+
+    assert len(started) == 1
+    assert len(user_objects(started[0])) == 1
+    assert not stack.isVisible()
+    assert dialogs.warnings == [] and simulator_window == []
+
+
+def test_error_opening_a_project_is_shown_and_the_page_stays(make_sim, database, stack, dialogs, simulator_window,
+                                                             monkeypatch):
+    import Pages.saved_projects_page
+
+    make_sim().save_as_project("Lab 1")
+    started = []
+    monkeypatch.setattr(Pages.saved_projects_page, "SimulatorPage", lambda simulation: started.append(simulation))
+
+    page = open_saved_projects_page(stack, monkeypatch)
+    stack.addWidget(page)
+    stack.show()
+    database.fail_on = "FROM OBJECTS"
+    page.project_list.itemClicked.emit(page.project_list.item(0))
+
+    assert started == []
+    assert stack.isVisible()
+    assert simulator_window == [True]   # the empty simulator window is closed again
+    assert len(dialogs.warnings) == 1
+    title, text = dialogs.warnings[0]
+    assert title == "Couldn't open project"
+    assert "Couldn't open 'Lab 1'" in text and "Lost connection to MySQL server" in text

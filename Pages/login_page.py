@@ -6,6 +6,7 @@ from Pages.add_user_window import AddUser
 from Pages.main_menu import MainMenu
 from Pages.saved_projects_page import SavedProjectsPage
 from Pages.prebuilt_models_page import PrebuiltModelsPage
+from Pages.user_pages import remove_user_pages
 
 
 class LoginPage(Page):
@@ -67,6 +68,8 @@ class LoginPage(Page):
         add_user_window.show()
 
     def __guest_login(self):
+        remove_user_pages(self.__stack)  # start from just the login page, whoever used the app before
+
         # instantiate page classes
         main_menu = MainMenu(self.__stack, username='Guest')
         self.__stack.addWidget(main_menu)

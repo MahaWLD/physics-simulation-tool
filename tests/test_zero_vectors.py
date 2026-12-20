@@ -19,6 +19,9 @@ class _RecordingFont:
         self._labels.append(text)
         return pygame.Surface((10, 10))
 
+    def size(self, text):  # labels are measured, to place them, before they are rendered
+        return 10 * len(text), 10
+
 
 @pytest.fixture
 def drawn(monkeypatch):

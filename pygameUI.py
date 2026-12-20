@@ -45,17 +45,42 @@ class TextButton(Button):
 
 
 class IconButton(Button):
-    def __init__(self, pos, width, height, image_path, function=None):
+    def __init__(self, pos, width, height, image_path, function=None, enabled_when=None):
         super().__init__(pos, width, height, function)
         self.width = width
         self.height = height
         self.image_path = image_path
-        self.image = pygame.image.load(self.image_path)
-        self.image = pygame.transform.scale(self.image, (width, height))
+        # enabled_when is an optional function that says whether the button can be used now. It's checked each
+        # time the button is drawn. A disabled button is drawn faded, but clicking it still calls its function,
+        # so the page can say why nothing happened
+        self.enabled_when = enabled_when
+        self.update_image()
+
+    def is_enabled(self):
+        return self.enabled_when is None or self.enabled_when()
 
     def draw(self, screen):
-        screen.blit(self.image, self.pos)
+        if self.is_enabled():
+            screen.blit(self.image, self.pos)
+        else:
+            screen.blit(self.faded_image, self.pos)
 
     def update_image(self):
         self.image = pygame.image.load(self.image_path)
         self.image = pygame.transform.scale(self.image, (self.width, self.height))
+        self.faded_image = self.image.copy()
+        self.faded_image.set_alpha(60)  # about a quarter as opaque
+
+
+class Label(Button):
+    # text that can't be clicked. It goes in the page's list of buttons so it's drawn with them, but it has
+    # no size or function, so clicks do nothing. get_text is called each time it's drawn, so the text stays
+    # up to date
+    def __init__(self, pos, get_text, font_size, font_colour=(0, 0, 0)):
+        super().__init__(pos, 0, 0)
+        self.get_text = get_text
+        self.font_colour = font_colour
+        self.font = pygame.font.SysFont("Calibre", font_size)
+
+    def draw(self, screen):
+        screen.blit(self.font.render(self.get_text(), True, self.font_colour), self.pos)

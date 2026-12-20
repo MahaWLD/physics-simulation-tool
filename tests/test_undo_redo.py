@@ -52,7 +52,84 @@ def test_list_new_action_after_undo_discards_redo_branch():
     assert history.undo() == (None, None)
 
 
+def test_list_can_undo_and_can_redo_follow_the_pointer():
+    history = UndoRedoList()
+    assert (history.can_undo(), history.can_redo()) == (False, False)
+    history.append("add object", 1)
+    history.append("add object", 2)
+    assert (history.can_undo(), history.can_redo()) == (True, False)
+    history.undo()
+    assert (history.can_undo(), history.can_redo()) == (True, True)
+    history.undo()
+    assert (history.can_undo(), history.can_redo()) == (False, True)
+    history.append("add object", 3)  # discards the undone actions
+    assert (history.can_undo(), history.can_redo()) == (True, False)
+
+
+def test_list_can_undo_matches_what_undo_does_when_full():
+    history = UndoRedoList()
+    for i in range(7):
+        history.append("add object", i)
+    for _ in range(5):
+        assert history.can_undo()
+        assert history.undo() != (None, None)
+    assert not history.can_undo()
+    assert history.undo() == (None, None)
+
+
 # ---- the simulation ----------------------------------------------------------------------
+
+def test_undo_and_redo_say_what_they_did(sim):
+    ball = add(sim, ball_data())
+    sim.delete_object(ball, add_to_undo_list=True)
+    assert sim.undo_action() == f"Undid: delete {ball.name}"
+    assert sim.undo_action() == f"Undid: add {ball.name}"
+    assert sim.redo_action() == f"Redid: add {ball.name}"
+    assert sim.redo_action() == f"Redid: delete {ball.name}"
+
+
+def test_nothing_to_undo_or_redo_is_reported(sim):
+    assert sim.undo_action() == "Nothing to undo"
+    assert sim.redo_action() == "Nothing to redo"
+    add(sim, ball_data())
+    assert sim.redo_action() == "Nothing to redo"
+    sim.undo_action()
+    assert sim.undo_action() == "Nothing to undo"
+
+
+def test_skipped_undo_says_why(sim):
+    ball = add(sim, ball_data())
+    sim.delete_object(ball, add_to_undo_list=False)  # what simulator_page does off-screen
+    assert sim.undo_action() == f"Nothing undone: {ball.name} is no longer in the scene"
+
+
+def test_skipped_redo_says_why(sim):
+    ball = add(sim, ball_data())
+    sim.delete_object(ball, add_to_undo_list=True)
+    sim.undo_action()
+    sim.delete_object(ball, add_to_undo_list=False)  # leaves the screen again
+    assert sim.redo_action() == f"Nothing redone: {ball.name} is no longer in the scene"
+
+
+def test_simulation_reports_whether_it_can_undo_or_redo(sim):
+    assert (sim.can_undo(), sim.can_redo()) == (False, False)
+    ball = add(sim, ball_data())
+    assert (sim.can_undo(), sim.can_redo()) == (True, False)
+    sim.undo_action()
+    assert (sim.can_undo(), sim.can_redo()) == (False, True)
+    sim.redo_action()
+    sim.delete_object(ball, add_to_undo_list=False)  # not recorded, so it doesn't change the history
+    assert (sim.can_undo(), sim.can_redo()) == (True, False)
+
+
+def test_actions_print_nothing_to_the_terminal(sim, capsys):
+    ball = add(sim, ball_data())
+    sim.delete_object(ball, add_to_undo_list=True)
+    for press in (sim.undo_action, sim.undo_action, sim.undo_action, sim.redo_action, sim.redo_action,
+                  sim.redo_action):
+        press()
+    assert capsys.readouterr().out == ""
+
 
 def test_mixed_sequence_matches_history(sim):
     a = add(sim, ball_data())

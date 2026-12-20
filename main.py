@@ -31,10 +31,6 @@ def use_light_colours(app):
     # light colours so every window looks the same on a Mac (in light or dark mode) and on Windows
     app.setStyle("Fusion")
     app.setPalette(app.style().standardPalette())
-    # every QPlainTextEdit in the app is a one-line input box; unlike macOS, Fusion shows their scrollbars,
-    # which take up most of a small box and cut its value off
-    app.setStyleSheet("QPlainTextEdit QScrollBar:vertical { width: 0px; } "
-                      "QPlainTextEdit QScrollBar:horizontal { height: 0px; }")
 
 
 def main():

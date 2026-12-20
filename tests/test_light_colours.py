@@ -50,25 +50,14 @@ def test_light_colours_replace_a_dark_system_palette(app):
 def test_typed_text_is_dark_in_the_white_input_boxes(app, sim):
     from main import use_light_colours
     from SimulationTabs.object_tab import AddObjectWindow
+    from SimulationTabs.save_project_tab import SaveProject
 
     app.setPalette(dark_palette())
     use_light_colours(app)
 
-    form = AddObjectWindow("ball", sim)
-    box = form.mass_text_edit
-    assert is_dark(box.palette().color(QPalette.Text))
+    form, save_window = AddObjectWindow("ball", sim), SaveProject(sim)
+    for box in (form.mass_spinbox, save_window.project_name_input):
+        assert is_dark(box.palette().color(QPalette.Text))
     form.close()
+    save_window.close()
 
-
-def test_input_boxes_show_no_scrollbar(app, sim):
-    # Fusion shows scrollbars that macOS hides; in these one-line boxes they took up most of the width
-    from main import use_light_colours
-    from SimulationTabs.object_tab import AddObjectWindow
-
-    use_light_colours(app)
-    form = AddObjectWindow("ball", sim)
-    form.show()
-    app.processEvents()
-    for box in (form.mass_text_edit, form.elasticity_text_edit, form.x_text_edit):
-        assert box.viewport().width() >= box.width() - 4  # only the frame, no scrollbar
-    form.close()

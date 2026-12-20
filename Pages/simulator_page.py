@@ -5,6 +5,7 @@ import pygameUI
 from PyQt5.QtWidgets import QApplication
 
 import csv
+import sys
 
 from SimulationTabs.projectile_input_tab import ProjectileInput
 from SimulationTabs.object_tab import ObjectTab
@@ -41,12 +42,19 @@ class SimulatorPage(Page):
                                                   "Images/Simulator/Icons/RestartIcon.svg", function=self.__restart)
         self.buttons.append(self.restart_button)
 
+        # running or paused, and the simulated time, to the right of the restart button
+        self.status_label = pygameUI.Label((235, 764), self.__status_text, 28, font_colour=(20, 25, 35))
+        self.buttons.append(self.status_label)
+
+        # undo and redo are drawn faded when there's nothing to undo or redo
         self.redo_button = pygameUI.IconButton((1110, 30), 51, 51, "Images/Simulator/Icons/RedoIcon.svg",
-                                               function=self.__redo_action)
+                                               function=self.__redo_action,
+                                               enabled_when=self.__simulation.can_redo)
         self.buttons.append(self.redo_button)
 
         self.undo_button = pygameUI.IconButton((1030, 20), 71, 71, "Images/Simulator/Icons/UndoIcon.svg",
-                                               function=self.__undo_action)
+                                               function=self.__undo_action,
+                                               enabled_when=self.__simulation.can_undo)
         self.buttons.append(self.undo_button)
 
         self.object_tab_button = pygameUI.TextButton((self._WIDTH // 2 - 50, self._HEIGHT - 50), 100, 50,
@@ -107,7 +115,7 @@ class SimulatorPage(Page):
 
     def __show_save_as_csv_button(self):
         self.save_as_csv_button = pygameUI.TextButton((1200, 875), 200, 20, "Save as CSV", "grey", 26, "black",
-                                                      function=self.__save_as_csv)
+                                                      function=lambda: self.__show_message_box(self.__save_as_csv()))
         self.buttons.append(self.save_as_csv_button)
 
     def __hide_save_as_csv_button(self):
@@ -116,14 +124,32 @@ class SimulatorPage(Page):
             del self.save_as_csv_button
 
     def __save_project(self):
-        self.save_project = SaveProject(self.__simulation)
+        self.save_project = SaveProject(self.__simulation, on_saved=self.__show_message_box)  # confirm on screen
         self.save_project.show()
 
     def __undo_action(self):
-        self.__simulation.undo_action()
+        self.__show_message_box(self.__simulation.undo_action())  # e.g. "Undid: add Ball 1"
 
     def __redo_action(self):
-        self.__simulation.redo_action()
+        self.__show_message_box(self.__simulation.redo_action())
+
+    @staticmethod
+    def shortcut_for(key, mods, platform=sys.platform):
+        # returns "undo", "redo" or None for a key press. Shortcuts use Cmd on a Mac and Ctrl elsewhere:
+        # Z undoes, Shift+Z redoes, and on Windows and Linux Ctrl+Y also redoes
+        on_mac = platform == "darwin"
+        command_key = pygame.KMOD_META if on_mac else pygame.KMOD_CTRL
+        if not mods & command_key or mods & pygame.KMOD_ALT:  # Ctrl+Alt is AltGr, for typing, on some keyboards
+            return None
+        if key == pygame.K_z:
+            return "redo" if mods & pygame.KMOD_SHIFT else "undo"
+        if key == pygame.K_y and not on_mac:
+            return "redo"
+        return None
+
+    def __status_text(self):
+        state = "Running" if self.__simulation.resume else "Paused"
+        return f"{state} · t = {self.__simulation.simulated_time:.1f} s"
 
     def __show_message_box(self, text):
         if hasattr(self, "message_box") and self.message_box in self.buttons:
@@ -147,6 +173,7 @@ class SimulatorPage(Page):
             self.pause_resume_button.image_path = "Images/Simulator/Icons/PauseIcon.svg"
 
             self.__simulation.save_state(self.__simulation.state_file)
+            self.__simulation.save_time()
         self.pause_resume_button.update_image()
 
     def __restart(self):
@@ -154,6 +181,7 @@ class SimulatorPage(Page):
         self.pause_resume_button.image_path = "Images/Simulator/Icons/ResumeIcon.svg"
         self.pause_resume_button.update_image()
         self.__simulation.load_state(self.__simulation.state_file)
+        self.__simulation.load_time()  # back to the time when play was last pressed, like the objects
         self.__show_message_box("Simulation restarted")
 
         self.object_data = {}
@@ -178,18 +206,26 @@ class SimulatorPage(Page):
             self.__show_save_as_csv_button()
 
     def __save_as_csv(self):
+        # returns a short message saying whether the file was saved, for the "Save as CSV" button to show
         filename = "object_data.csv"
         fieldnames = ["Object", "Height", "Velocity", "Vertical velocity", "Horizontal velocity", "Kinetic energy",
                       "Gravitational potential energy"]
 
-        with open(filename, 'w', newline='') as csvfile:
-            writer = csv.DictWriter(csvfile, fieldnames=fieldnames)
-            writer.writeheader()
+        try:
+            with open(filename, 'w', newline='') as csvfile:
+                writer = csv.DictWriter(csvfile, fieldnames=fieldnames)
+                writer.writeheader()
 
-            # object_data maps each object to a list of recorded samples: write one row per sample
-            for obj, samples in self.object_data.items():
-                for sample in samples:
-                    writer.writerow({"Object": obj.name, **sample})
+                # object_data maps each object to a list of recorded samples: write one row per sample
+                for obj, samples in self.object_data.items():
+                    for sample in samples:
+                        writer.writerow({"Object": obj.name, **sample})
+        except OSError:  # e.g. the file is open in a spreadsheet program, which locks it on Windows
+            return f"Couldn't save {filename}. If it's open in another program, close it and try again"
+
+        if any(self.object_data.values()):
+            return f"Graph data saved to {filename}"
+        return f"Saved {filename}, but no graph data has been recorded yet"
 
     def __show_properties(self):
         self.scene_object_properties = SceneObjectProperties(self.__simulation)
@@ -222,11 +258,10 @@ class SimulatorPage(Page):
                 elif event.type == pygame.KEYDOWN:
                     if event.key == pygame.K_SPACE:  # space can be used to resume/pause
                         self.__pause_resume()
-                    elif event.key == pygame.K_z and pygame.key.get_mods() & pygame.KMOD_CTRL:
-                        if pygame.key.get_mods() & pygame.KMOD_SHIFT:
-                            self.__redo_action()    # control shift z redoes an action
-                        else:
-                            self.__undo_action()    # control z undoes an action
+                    elif self.shortcut_for(event.key, event.mod) == "undo":    # Cmd/Ctrl+Z
+                        self.__undo_action()
+                    elif self.shortcut_for(event.key, event.mod) == "redo":    # Cmd/Ctrl+Shift+Z
+                        self.__redo_action()
                 elif event.type == pygame.USEREVENT:
                     if hasattr(self, "message_box"):
                         self.buttons.remove(self.message_box)   # remove message box after 10 seconds
@@ -257,10 +292,9 @@ class SimulatorPage(Page):
                     object_data = self.__simulation.get_graph_data(self.__graph_input.object_selected)
                     self.object_data.setdefault(self.__graph_input.object_selected, []).append(object_data)
 
-            # if resumed, update simulation
+            # if resumed, update simulation (this also advances the simulated time)
             if self.__simulation.resume:
-                self.__simulation.space.step(self.__simulation.DT)
-                # csv file
+                self.__simulation.step()
 
             for button in self.buttons:
                 button.draw(self.__simulation.window)

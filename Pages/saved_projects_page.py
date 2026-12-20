@@ -2,6 +2,7 @@ from Pages.page import Page
 
 from PyQt5 import QtCore, QtGui, QtWidgets
 
+import mysql.connector
 from database import cursor
 
 import pygame
@@ -44,6 +45,17 @@ class SavedProjectsPage(Page):
 
         self.title.setText("Saved Projects")
 
+        # says when there are no projects to list, or why they couldn't be listed; it sits inside the empty
+        # list (where the grid lines don't cross it) and lets clicks through to the list
+        self.message_label = QtWidgets.QLabel(self)
+        self.message_label.setGeometry(QtCore.QRect(430, 280, 751, 301))
+        font = QtGui.QFont()
+        font.setPointSize(16)
+        self.message_label.setFont(font)
+        self.message_label.setAlignment(QtCore.Qt.AlignCenter)
+        self.message_label.setWordWrap(True)
+        self.message_label.setAttribute(QtCore.Qt.WA_TransparentForMouseEvents)
+
         self.__get_saved_projects()
         self.__button_actions()
 
@@ -56,24 +68,39 @@ class SavedProjectsPage(Page):
             query = "SELECT project_name FROM SavedProjects WHERE userID = %s"
             cursor.execute(query, (self.__username,))
             project_names = [row[0] for row in cursor.fetchall()]
-            i = 0
-            for project in project_names:
-                item = QtWidgets.QListWidgetItem()
-                self.project_list.addItem(item)  # create list item
-                item.setText(project)  # name list item
-                i += 1
-        except Exception as e:
-            print(e)
+        except Exception as error:
+            # the list is only loaded at sign-in, so restarting is the way to try again
+            self.message_label.setText(f"Couldn't load your saved projects. Check that MySQL is running, "
+                                       f"then restart the app.\n\nDetails: {error}")
+            return
+
+        for project in project_names:
+            item = QtWidgets.QListWidgetItem()
+            self.project_list.addItem(item)  # create list item
+            item.setText(project)  # name list item
+
+        if not project_names:
+            self.message_label.setText("No saved projects yet.")
 
     def __open_project(self, project):
         project_name = project.text()
-        self.__stack.close()
         WIDTH, HEIGHT = 1600, 900
         window = pygame.display.set_mode((WIDTH, HEIGHT))
 
         # instance of the Simulation class
         simulation = Simulation(WIDTH, HEIGHT, window, self.__username)
-        simulation.load_project(project_name)
+        try:
+            simulation.load_project(project_name)
+        except Exception as error:  # shown rather than raised, which would close the app
+            pygame.display.quit()   # close the simulator window again, leaving this page open
+            if isinstance(error, mysql.connector.Error):
+                advice = "Check that MySQL is running, then try again."
+            else:
+                advice = "Try again."
+            QtWidgets.QMessageBox.warning(self, "Couldn't open project",
+                                          f"Couldn't open '{project_name}'. {advice}\n\nDetails: {error}")
+            return
 
+        self.__stack.close()
         simulator_page = SimulatorPage(simulation)
         simulator_page.run()

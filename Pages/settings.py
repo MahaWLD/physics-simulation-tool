@@ -11,6 +11,7 @@ class Settings(QMainWindow):
         super().__init__(stack)
         self.__WIDTH, self.__HEIGHT = 500, 450
         self.dark_mode = False
+        self.still_background = False   # stops the menu pages' grid moving
         self.show_grid = True
         self.username = None
         self.simulation = None
@@ -51,6 +52,12 @@ class Settings(QMainWindow):
         font = QtGui.QFont()
         font.setPointSize(12)
         self.dark_mode_checkbox.setFont(font)
+
+        self.still_background_checkbox = QtWidgets.QCheckBox(self.tab)
+        self.still_background_checkbox.setGeometry(QtCore.QRect(160, 20, 181, 31))
+        font = QtGui.QFont()
+        font.setPointSize(12)
+        self.still_background_checkbox.setFont(font)
 
         self.fps_slider = QtWidgets.QSlider(self.tab)
         self.fps_slider.setGeometry(QtCore.QRect(40, 150, 281, 22))
@@ -115,6 +122,7 @@ class Settings(QMainWindow):
 
         self.settings_title.setText("Settings")
         self.dark_mode_checkbox.setText("Dark mode")
+        self.still_background_checkbox.setText("Still background")
         self.show_grid_checkbox.setText("Show grid")
         self.default_fps_button.setText("Default FPS")
         self.stats_label.setText("Interactive mode question statistics:")
@@ -132,6 +140,7 @@ class Settings(QMainWindow):
 
     def __button_actions(self):
         self.dark_mode_checkbox.stateChanged.connect(self.__toggle_dark_mode)
+        self.still_background_checkbox.stateChanged.connect(self.__toggle_still_background)
         self.show_grid_checkbox.stateChanged.connect(self.__toggle_grid)
         self.delete_stats_button.clicked.connect(self.__delete_stats)
         self.fps_slider.valueChanged.connect(self.__change_fps)
@@ -148,6 +157,9 @@ class Settings(QMainWindow):
             self.dark_mode = True
         else:
             self.dark_mode = False
+
+    def __toggle_still_background(self):
+        self.still_background = self.still_background_checkbox.isChecked()
 
     def set_username(self, username):
         self.username = username

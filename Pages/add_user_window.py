@@ -2,6 +2,7 @@ from PyQt5.QtWidgets import QMainWindow
 from PyQt5 import QtCore, QtGui, QtWidgets
 
 import mysql.connector
+from mysql.connector import errorcode
 from database import cursor, db
 
 from Pages.main_menu import MainMenu
@@ -9,6 +10,7 @@ from Pages.saved_projects_page import SavedProjectsPage
 from Pages.prebuilt_models_page import PrebuiltModelsPage
 from Pages.question_editor_page import QuestionEditorPage
 from Pages.student_results_page import StudentProgressPage
+from Pages.user_pages import remove_user_pages
 
 import hashlib
 
@@ -188,25 +190,23 @@ class AddUser(QMainWindow):
             self.invalid_label.setText("Enter a username")
             return
 
-        # find username in Credentials table
-        query = "SELECT * FROM Credentials WHERE username = %s"
-        cursor.execute(query, (username,))
-        user = cursor.fetchone()
+        try:
+            # find username in Credentials table
+            query = "SELECT * FROM Credentials WHERE username = %s"
+            cursor.execute(query, (username,))
+            user = cursor.fetchone()
 
-        if user:
-            stored_password = user[1]
-            if hashed_password == stored_password:  # if password entered matches password in database
-                print("[Login successful]")
-                account_type = user[2]  # assign account type
-                self.__create_pages(username)
-                if account_type == "T":
-                    self.__create_teacher_pages()
-                self.close()
-                self.__stack.setCurrentIndex(1)  # continue to main menu
+            if user:
+                stored_password = user[1]
+                if hashed_password == stored_password:  # if password entered matches password in database
+                    account_type = user[2]  # assign account type
+                    self.__open_main_menu(username, account_type)   # showing their name confirms the sign-in
+                else:
+                    self.invalid_label.setText("Password incorrect")
             else:
-                self.invalid_label.setText("Password incorrect")
-        else:
-            self.invalid_label.setText("Username not found")
+                self.invalid_label.setText("Username not found")
+        except mysql.connector.Error as error:  # shown rather than raised, which would close the app
+            self.__show_database_problem("Couldn't sign in", error)
 
     def __signup(self):
         username = self.username_entry_2.text()
@@ -234,21 +234,37 @@ class AddUser(QMainWindow):
                 query = "INSERT INTO Credentials (username, password, account_type) VALUES (%s, %s, %s)"
                 cursor.execute(query, (username, hashed_password, self.__account_type))
                 db.commit()
-                print("[Signup successful]")
+            except mysql.connector.Error as error:
+                if error.errno == errorcode.ER_DUP_ENTRY:
+                    # username is the primary key, so it is already taken
+                    self.invalid_label_2.setText("Username already exists - pick another")
+                else:
+                    self.__show_database_problem("Couldn't create the account", error)
+                return
 
-                self.__create_pages(username)
+            try:
+                self.__open_main_menu(username, self.__account_type)
+            except mysql.connector.Error as error:
+                # the account exists now, so signing up again would say the username is taken
+                self.__show_database_problem("Couldn't sign in", error,
+                                             "Your account was created, but couldn't sign in. "
+                                             "Check that MySQL is running, then sign in on the Login tab.")
+                return
+            QtWidgets.QMessageBox.information(self.__stack, "Account created",
+                                              f"Account created. You're signed in as '{username}'.")
 
-                if self.__account_type == "T":
-                    self.__create_teacher_pages()
+    def __open_main_menu(self, username, account_type):
+        remove_user_pages(self.__stack)  # start from just the login page, whoever used the app before
+        self.__create_pages(username)
+        if account_type == "T":
+            self.__create_teacher_pages()
+        self.close()
+        self.__stack.setCurrentIndex(1)  # continue to main menu
 
-                self.close()
-
-                self.__stack.setCurrentIndex(1)
-            except mysql.connector.Error as e:
-                print("Error during signup:", e)
-                # error is likely that there is already a username in the database
-                # resulting in a primary key that is not unique
-                self.invalid_label_2.setText("Username already exists - pick another")
+    def __show_database_problem(self, title, error, message=None):
+        if message is None:
+            message = f"{title}. Check that MySQL is running, then try again."
+        QtWidgets.QMessageBox.warning(self, title, f"{message}\n\nDetails: {error}")
 
     def __create_pages(self, username):
         # instantiate default pages and pass in username

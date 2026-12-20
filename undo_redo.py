@@ -52,23 +52,27 @@ class UndoRedoList:  # linked list
         oldest.next = None  # remove references to node
         oldest.prev = None
 
+    def can_undo(self):  # the pointer is on an action, not the null node
+        return self.current.prev is not None
+
+    def can_redo(self):  # an undone action comes after the pointer
+        return self.current.next is not None
+
     def undo(self):
-        if self.current and self.current.prev:  # if there is a previous node
+        if self.can_undo():
             self.current = self.current.prev
             return self.current.next.action, self.current.next.data
         else:
-            print("No action to undo")  # do nothing
-            return None, None
+            return None, None  # nothing to undo: the caller tells the user
 
     def redo(self):
-        if self.current and self.current.next:  # if there is a node next
+        if self.can_redo():
             self.current = self.current.next
             return self.current.action, self.current.data
         else:
-            print("No action to redo")
-            return None, None
+            return None, None  # nothing to redo: the caller tells the user
 
-    def display(self):  # not required
+    def display(self):  # not required: prints every action from the null node to the newest, for debugging
         current = self.head
         while current:
             print(current.action, current.data, end=" ")

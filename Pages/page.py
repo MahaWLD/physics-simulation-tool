@@ -67,9 +67,10 @@ class Page(QMainWindow):
             for y in range(0, self._HEIGHT, 50):
                 pygame.draw.line(self.py_surface, (43, 90, 179), (0, y), (self._WIDTH, y))
 
-            self.__step += 1    # change position of grid lines
-            if self.__step >= 50:
-                self.__step = 0     # reset
+            if not self.settings_window.still_background:
+                self.__step += 1    # change position of grid lines
+                if self.__step >= 50:
+                    self.__step = 0     # reset
 
         img = QImage(self.py_surface.get_buffer(), self._WIDTH, self._HEIGHT, QImage.Format_RGB32)
         pixmap = QPixmap.fromImage(img)
