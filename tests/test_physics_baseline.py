@@ -1,4 +1,4 @@
-"""Behaviour that is correct today. These must keep passing through every phase of the plan."""
+"""Behaviour that is correct today. These must keep passing through any refactor."""
 import pytest
 
 from helpers import ball_data, step, velocity_m, PIXELS_PER_METRE

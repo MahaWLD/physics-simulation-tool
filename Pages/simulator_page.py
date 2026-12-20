@@ -2,6 +2,7 @@ from Pages.page import Page
 
 import pygame
 import pygameUI
+from PyQt5.QtWidgets import QApplication
 
 import csv
 
@@ -125,6 +126,8 @@ class SimulatorPage(Page):
         self.__simulation.redo_action()
 
     def __show_message_box(self, text):
+        if hasattr(self, "message_box") and self.message_box in self.buttons:
+            self.buttons.remove(self.message_box)  # only one message on screen: the new one replaces it
         self.message_box = pygameUI.TextButton((0, 0), 0, 40, text, "black", 24, font_colour="white")
         text_surface = self.message_box.font.render(self.message_box.text, True, self.message_box.font_colour)
         text_width, text_height = text_surface.get_size()
@@ -132,7 +135,8 @@ class SimulatorPage(Page):
         self.message_box.pos = (self._WIDTH // 2 - text_width // 2, 125)
         self.buttons.append(self.message_box)
 
-        pygame.time.set_timer(pygame.USEREVENT, 10000)  # timer to remove message box after 10 seconds
+        # one-shot timer to remove this message 10 seconds after it appears (restarts any running timer)
+        pygame.time.set_timer(pygame.USEREVENT, 10000, loops=1)
 
     def __pause_resume(self):
         if self.__simulation.resume:  # pausing
@@ -161,10 +165,10 @@ class SimulatorPage(Page):
 
     def __toggle_graph(self):
         self.__graph_input.graph.toggle_graph()
-        if self.__graph_input.graph.show_graph:
-            # If the graph is currently shown, hide it and reset the data
+        if not self.__graph_input.graph.show_graph:
+            # If the graph was shown (and has just been toggled off), hide it and reset the data
             self.__hide_save_as_csv_button()
-            self.objects_data = {}
+            self.object_data = {}
             self.__graph_input.hide()
         else:
             # If the graph is not shown, create new graph input objects and a new graph
@@ -182,8 +186,10 @@ class SimulatorPage(Page):
             writer = csv.DictWriter(csvfile, fieldnames=fieldnames)
             writer.writeheader()
 
-            for obj, data in self.object_data.items():
-                writer.writerow({"Object": obj, **data})
+            # object_data maps each object to a list of recorded samples: write one row per sample
+            for obj, samples in self.object_data.items():
+                for sample in samples:
+                    writer.writerow({"Object": obj.name, **sample})
 
     def __show_properties(self):
         self.scene_object_properties = SceneObjectProperties(self.__simulation)
@@ -206,6 +212,10 @@ class SimulatorPage(Page):
         clock = pygame.time.Clock()
 
         while run:
+            # this loop blocks Qt's own event loop, so let Qt handle its waiting events (clicks, typing, redraws)
+            # for the PyQt windows once a frame; on Windows pygame happens to pass them on, but on a Mac it doesn't
+            QApplication.processEvents()
+
             for event in pygame.event.get():
                 if event.type == pygame.QUIT:
                     run = False
@@ -262,7 +272,8 @@ class SimulatorPage(Page):
                         self.__show_cannon_buttons(obj, projectile, obj.position_x + 100)
                         obj.show_cannon_buttons = True
 
-            for obj in self.__simulation.objects:   # for each object in the scene
+            # iterate over a copy so removing an off-screen object doesn't skip the next one
+            for obj in list(self.__simulation.objects):   # for each object in the scene
                 if obj.show_velocity_vectors:
                     self.__simulation.draw_velocity_vectors(obj)
                 if obj.show_force_vectors:

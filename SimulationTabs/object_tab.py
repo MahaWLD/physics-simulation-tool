@@ -1,3 +1,5 @@
+import math
+
 from PyQt5.QtWidgets import QWidget
 from PyQt5 import QtCore, QtGui, QtWidgets
 
@@ -308,6 +310,13 @@ class AddObjectWindow(QWidget):
         font.setPointSize(14)
         self.friction_label.setFont(font)
 
+        self.invalid_label = QtWidgets.QLabel(self)  # shows what is wrong with the input, if anything
+        self.invalid_label.setGeometry(QtCore.QRect(30, 390, 401, 21))
+        font = QtGui.QFont()
+        font.setPointSize(11)
+        self.invalid_label.setFont(font)
+        self.invalid_label.setStyleSheet("color: red")
+
         self.mass_label.setText("Mass:")
         self.elasticity_label.setText("Elasticity:")
         self.friction_label.setText("Friction:")
@@ -337,18 +346,29 @@ class AddObjectWindow(QWidget):
         self.done_button.clicked.connect(self.__collect_data)
         self.done_button_2.clicked.connect(self.__collect_data)
 
-    def __collect_data(self):
+    @staticmethod
+    def __read_number(text_edit, field):
+        # the message names the field so the user knows what to correct
         try:
-            self.close()
-            button = self.sender()
-            position = self.__simulation.get_mouse_position()
+            number = float(text_edit.toPlainText())
+        except ValueError:
+            raise ValueError(f"{field} must be a number") from None
+        if not math.isfinite(number):  # float() also accepts "nan" and "inf"
+            raise ValueError(f"{field} must be a number")
+        return number
 
-            mass = float(self.mass_text_edit.toPlainText())
-            elasticity = float(self.elasticity_text_edit.toPlainText())
-            friction = float(self.friction_text_edit.toPlainText())
+    def __collect_data(self):
+        button = self.sender()
+        resolved = button == self.done_button  # which tab's Done button was pressed
+
+        # check every field before closing the form, so the user can correct any mistake
+        try:
+            mass = self.__read_number(self.mass_text_edit, "Mass")
+            elasticity = self.__read_number(self.elasticity_text_edit, "Elasticity")
+            friction = self.__read_number(self.friction_text_edit, "Friction")
 
             if mass <= 0:
-                raise ValueError("Mass must be greater than 0")
+                raise ValueError("Mass must be greater than 0 kg")
 
             if elasticity < 0 or elasticity > 1:
                 raise ValueError("Elasticity must be between 0 and 1")
@@ -361,35 +381,39 @@ class AddObjectWindow(QWidget):
                 "mass": mass,
                 "elasticity": elasticity,
                 "friction": friction,
-                "position": position
+                "position": None  # set once the user clicks in the scene
             }
 
             if self.__object == "ball":
-                radius = float(self.radius_text_edit.toPlainText())
+                radius = self.__read_number(self.radius_text_edit, "Radius")
                 if radius <= 0:
-                    raise ValueError("Radius must be greater than 0")
+                    raise ValueError("Radius must be greater than 0 m")
                 data["radius"] = radius
             else:
-                width = float(self.width_text_edit.toPlainText())
-                height = float(self.height_text_edit.toPlainText())
-                if width <= 0 or height <= 0:
-                    raise ValueError("Width and height must be greater than 0")
+                width = self.__read_number(self.width_text_edit, "Width")
+                height = self.__read_number(self.height_text_edit, "Height")
+                if width <= 0:
+                    raise ValueError("Width must be greater than 0 m")
+                if height <= 0:
+                    raise ValueError("Height must be greater than 0 m")
                 data["width"] = width
                 data["height"] = height
 
-            if button == self.done_button:
-                initial_velocity_x = float(self.x_text_edit.toPlainText())
-                initial_velocity_y = float(self.y_text_edit.toPlainText())
-                data["initial_velocity_x"] = initial_velocity_x
-                data["initial_velocity_y"] = initial_velocity_y
-                self.__simulation.add_object(data, resolved=True)
+            if resolved:
+                data["initial_velocity_x"] = self.__read_number(self.x_text_edit, "Horizontal velocity")
+                data["initial_velocity_y"] = self.__read_number(self.y_text_edit, "Vertical velocity")
             else:
-                initial_velocity = float(self.velocity_text_edit.toPlainText())
-                velocity_angle = float(self.angle_text_edit.toPlainText())
-                data["initial_velocity"] = initial_velocity
-                data["velocity_angle"] = velocity_angle
-                self.__simulation.add_object(data, resolved=False)
+                data["initial_velocity"] = self.__read_number(self.velocity_text_edit, "Velocity")
+                data["velocity_angle"] = self.__read_number(self.angle_text_edit, "Angle")
         except ValueError as ve:
-            print("Error", f"Invalid input: {ve}")
-        except Exception as e:
-            print("Error", str(e))
+            self.invalid_label.setText(str(ve))  # keep the form open
+            return
+
+        self.invalid_label.setText("")
+        self.close()
+        data["position"] = self.__simulation.get_mouse_position()
+        try:
+            self.__simulation.add_object(data, resolved=resolved)
+        except Exception as e:  # unexpected: reopen the form with the reason instead of failing silently
+            self.invalid_label.setText(f"Could not add the {self.__object}: {e}")
+            self.show()

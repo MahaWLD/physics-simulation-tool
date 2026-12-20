@@ -5,49 +5,52 @@ class ActionNode:
         self.next = None
         self.prev = None
 
-# use 5 as max length - if list >= 5, pop list and then add action
+# use 5 as max length - if list >= 5, delete the oldest action and then add action
+# the null node stays at the bottom (the head) permanently and is not counted in the length
 # undo - move pointer down - so actions can be undone 5 times
 # if pointer is at the bottom and action is added, move pointer to the action
+# if an action is added after undoing, the undone actions are discarded, so they can't be redone
 
 
 class UndoRedoList:  # linked list
     def __init__(self):
-        self.null_node = ActionNode(None, None)
+        self.null_node = ActionNode(None, None)  # sentinel - never deleted, so the oldest action can be undone
         self.head = self.null_node
         self.current = self.null_node
-        self.MAX_LENGTH = 5
+        self.MAX_LENGTH = 5  # number of actions, not counting the null node
 
     def append(self, action, data):
         new_node = ActionNode(action, data)  # aggregation
 
-        if self.head is None:
-            self.head = new_node
-            self.current = new_node
-        else:
-            if self.len() >= self.MAX_LENGTH:
-                self.delete_oldest()
-            self.current.next = new_node  # swap
-            new_node.prev = self.current
-            self.current = new_node
+        # discard any undone actions after the pointer first, so they don't count towards the length
+        self.current.next = None
+        if self.len() >= self.MAX_LENGTH:
+            self.delete_oldest()
+        self.current.next = new_node  # swap
+        new_node.prev = self.current
+        self.current = new_node
 
-    def len(self):
+    def len(self):  # number of actions, not counting the null node
         count = 0
-        current = self.head
+        current = self.head.next
         while current:
             count += 1
             current = current.next
         return count
 
     def delete_oldest(self):
+        # the oldest action is the node after the null node (the null node itself always stays)
+        oldest = self.head.next
+
         # check if list is empty
-        if self.head is None:
+        if oldest is None:
             return
 
-        oldest = self.head
-        self.head = self.head.next  # make the second node the head
-        if self.head:
-            self.head.prev = None
-        oldest.next = None  # remove reference to node
+        self.head.next = oldest.next  # make the second action the oldest
+        if oldest.next:
+            oldest.next.prev = self.head
+        oldest.next = None  # remove references to node
+        oldest.prev = None
 
     def undo(self):
         if self.current and self.current.prev:  # if there is a previous node

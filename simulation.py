@@ -79,22 +79,31 @@ class Simulation:
     def __apply_impulse(obj, force):
         obj.body.apply_impulse_at_world_point((force[0], force[1]), obj.body.position)
 
+    def __to_screen(self, vector_x, vector_y):
+        # user input is in metres with up as positive; the screen is in pixels with y pointing down,
+        # so the vertical component is flipped here, and only here
+        return self.__metres_to_pixels(float(vector_x)), -self.__metres_to_pixels(float(vector_y))
+
+    def __to_user(self, vector_x, vector_y):
+        # the reverse of __to_screen: pixels with y down -> metres with up as positive
+        return self.__pixels_to_metres(vector_x), -self.__pixels_to_metres(vector_y)
+
     def apply_force_to_object(self, obj, force_data, resolved):
         if resolved:
-            force_x = self.__metres_to_pixels(force_data["force_x"])
-            force_y = self.__metres_to_pixels(force_data["force_y"])
+            force_x, force_y = force_data["force_x"], force_data["force_y"]
         else:
-            force = self.__metres_to_pixels(force_data["force"])
-            force_x, force_y = self.__resolve_vectors(force, -force_data["angle"])
-        obj.force_x += force_x
-        obj.force_y -= force_y  # makes upwards direction positive
+            # angle measured anticlockwise from the positive horizontal
+            force_x, force_y = self.__resolve_vectors(force_data["force"], force_data["angle"])
+        screen_force_x, screen_force_y = self.__to_screen(force_x, force_y)
+        obj.force_x += screen_force_x
+        obj.force_y += screen_force_y
 
     def __create_preset_objects(self):
         # preset object configurations
         object_configs = [
             (Platform, (self.WIDTH // 2, self.HEIGHT - 125), 0.5, 0.5, (self.WIDTH, self.__PLATFORM_HEIGHT)),
             (Boundary, (self.WIDTH // 2, 0), 0.5, 0.5, (self.WIDTH, 5), "Ceiling"),
-            (Boundary, (0, self.HEIGHT // 2), 0.5, 0.5, (5, self.WIDTH), "Left wall"),
+            (Boundary, (0, self.HEIGHT // 2), 0.5, 0.5, (5, self.HEIGHT), "Left wall"),
             (Boundary, (self.WIDTH, self.HEIGHT // 2), 0.5, 0.5, (5, self.HEIGHT), "Right wall")
         ]
 
@@ -109,48 +118,40 @@ class Simulation:
 
     def add_object(self, object_data, resolved):
         if resolved:
-            # impulse = mass * velocity
-            impulse_x, impulse_y = (object_data["mass"] * self.__metres_to_pixels(object_data["initial_velocity_x"]),
-                                    object_data["mass"] * self.__metres_to_pixels(object_data["initial_velocity_y"]))
+            velocity_x, velocity_y = object_data["initial_velocity_x"], object_data["initial_velocity_y"]
         else:
-            velocity_x, velocity_y = self.__resolve_vectors(self.__metres_to_pixels(object_data["initial_velocity"]),
+            # angle measured anticlockwise from the positive horizontal
+            velocity_x, velocity_y = self.__resolve_vectors(object_data["initial_velocity"],
                                                             object_data["velocity_angle"])
-            impulse_x, impulse_y = (velocity_x * object_data["mass"],
-                                    -velocity_x * object_data["mass"])
+        screen_velocity_x, screen_velocity_y = self.__to_screen(velocity_x, velocity_y)
+        mass = float(object_data["mass"])
+        impulse_x, impulse_y = mass * screen_velocity_x, mass * screen_velocity_y  # impulse = mass * velocity
 
         if object_data["object"].lower() == "ball":
-            # create ball
-            Ball.name = Ball(self.space, self.window, object_data["position"], object_data["elasticity"],
-                             object_data["friction"], self.__metres_to_pixels(object_data["radius"]),
-                             object_data["mass"])
-            Ball.name.create_shape()
-            self.objects.append(Ball.name)
-            self.__apply_impulse(Ball.name, (impulse_x, -impulse_y))  # makes upwards direction positive
-            object_data = self.get_object_data(Ball.name)
-
-            if "force_x" in object_data:
-                Ball.name.force_x += object_data["force_x"]
-                Ball.name.force_y += object_data["force_y"]
-                Ball.name.body.angle = object_data["angle"]
-
+            obj = Ball(self.space, self.window, object_data["position"], object_data["elasticity"],
+                       object_data["friction"], self.__metres_to_pixels(object_data["radius"]),
+                       object_data["mass"])
         elif object_data["object"].lower() == "block":
-            # create block
-            Block.name = Block(self.space, self.window, object_data["position"], object_data["elasticity"],
-                               object_data["friction"],
-                               (self.__metres_to_pixels(object_data["width"]),
-                                self.__metres_to_pixels(object_data["height"])), object_data["mass"])
-            Block.name.create_shape()
-            self.objects.append(Block.name)
-            self.__apply_impulse(Block.name, (impulse_x, impulse_y))
-            object_data = self.get_object_data(Block.name)
+            obj = Block(self.space, self.window, object_data["position"], object_data["elasticity"],
+                        object_data["friction"],
+                        (self.__metres_to_pixels(object_data["width"]),
+                         self.__metres_to_pixels(object_data["height"])), object_data["mass"])
+        else:
+            return
 
-            if "force_x" in object_data:
-                Block.name.force_x += object_data["force_x"]
-                Block.name.force_y += object_data["force_y"]
-                Block.name.body.angle = object_data["angle"]
+        obj.create_shape()
+        self.objects.append(obj)
+        self.__apply_impulse(obj, (impulse_x, impulse_y))
+
+        # a loaded project also restores applied forces (newtons, up positive) and the object's angle
+        if "force_x" in object_data:
+            force_x, force_y = self.__to_screen(object_data["force_x"] or 0, object_data["force_y"] or 0)
+            obj.force_x += force_x
+            obj.force_y += force_y
+            obj.body.angle = float(object_data["angle"] or 0)
 
         # append action to undo_redo_list
-        self.__undo_redo_list.append("add object", object_data)
+        self.__undo_redo_list.append("add object", self.get_object_data(obj))
         self.__undo_redo_list.display()
 
     def delete_object(self, obj, add_to_undo_list):
@@ -195,6 +196,10 @@ class Simulation:
     def reload_cannon(self, cannon, projectile):
         # reposition projectile
         projectile.body.position = (cannon.position_x + 100, self.HEIGHT - self.__PLATFORM_HEIGHT - 35)
+        # stop the projectile so it sits still and level in the cannon
+        projectile.body.velocity = (0, 0)
+        projectile.body.angular_velocity = 0
+        projectile.body.angle = 0
 
     def save_state(self, filename):
         # a list to store the data for each object
@@ -232,47 +237,60 @@ class Simulation:
 
     def undo_action(self):
         action, data = self.__undo_redo_list.undo()
-        if action:
-            if action == "add object":
-                self.__undo_add_object(data)
-                print("[Undo successful]")
-            elif action == "delete object":
-                self.__undo_delete_object(data)
-                print("[Undo successful]")
+        if action == "add object":
+            changed = self.__undo_add_object(data)
+        elif action == "delete object":
+            changed = self.__undo_delete_object(data)
+        else:
+            return  # nothing to undo
+        if changed:
+            print("[Undo successful]")
 
+    # the two helpers below skip the action (and return False) if the scene no longer matches it,
+    # e.g. the object left the screen and was removed automatically, which is not recorded in the list
     def __undo_add_object(self, object_data):
         obj = object_data["object"]
+        if obj not in self.objects:
+            print("[Skipped - the object is no longer in the scene]")
+            return False
         obj.delete_shape()
         self.objects.remove(obj)
+        return True
 
     def __undo_delete_object(self, object_data):
+        if object_data["object"] in self.objects:
+            print("[Skipped - the object is already in the scene]")
+            return False
         self.add_object_back(object_data)
+        return True
 
     def redo_action(self):
         action, data = self.__undo_redo_list.redo()
-        if action:
-            if action == "add object":
-                self.__undo_delete_object(data)
-                print("[Redo successful]")
-            elif action == "delete object":
-                self.__undo_add_object(data)
-                print("[Redo successful]")
+        if action == "add object":
+            changed = self.__undo_delete_object(data)
+        elif action == "delete object":
+            changed = self.__undo_add_object(data)
+        else:
+            return  # nothing to redo
+        if changed:
+            print("[Redo successful]")
 
     def add_object_back(self, object_data):
-        if object_data["object_type"] == "Ball":
-            # create ball
-            Ball.name = Ball(self.space, self.window, object_data["position"], object_data["elasticity"],
-                             object_data["friction"], object_data["radius"], object_data["mass"])
-            Ball.name.create_shape()
-            self.objects.append(Ball.name)
+        # put the original object back rather than creating a new one, so every action in the
+        # undo/redo list that refers to it still points to the object that is in the scene
+        obj = object_data["object"]
 
-        elif object_data["object_type"] == "Block":
-            # create block
-            Block.name = Block(self.space, self.window, object_data["position"], object_data["elasticity"],
-                               object_data["friction"],
-                               (object_data["width"], object_data["height"]), object_data["mass"])
-            Block.name.create_shape()
-            self.objects.append(Block.name)
+        # restore the state recorded with the action (create_shape uses pos, mass, elasticity and friction)
+        obj.pos = object_data["position"]
+        obj.mass = object_data["mass"]
+        obj.elasticity = object_data["elasticity"]
+        obj.friction = object_data["friction"]
+        obj.create_shape()  # adds the body and shape back to the space
+        obj.body.velocity = (object_data["initial_velocity_x"], object_data["initial_velocity_y"])
+        obj.body.angular_velocity = object_data["angular_velocity"]
+        obj.body.angle = object_data["angle"]
+        obj.force_x, obj.force_y = object_data["force_x"], object_data["force_y"]
+        self.objects.append(obj)
 
     @staticmethod
     def get_object_data(obj):
@@ -285,8 +303,11 @@ class Simulation:
             "initial_velocity_x": obj.body.velocity[0],
             "initial_velocity_y": obj.body.velocity[1],
             "angle": obj.body.angle,
+            "angular_velocity": obj.body.angular_velocity,
             "elasticity": obj.shape.elasticity,
-            "friction": obj.shape.friction
+            "friction": obj.shape.friction,
+            "force_x": obj.force_x,  # applied force in screen units, as stored on the object
+            "force_y": obj.force_y
         }
         if obj_data["object_type"] == "Ball":
             obj_data["radius"] = obj.radius
@@ -345,7 +366,7 @@ class Simulation:
 
         # arrowheads
         arrowhead_size = 10
-        if vector_x > 0.0001 or vector_x < 0.0001:
+        if abs(vector_x) > 0.0001:
             # object does not appear to be moving or have a force exerted upon it
             # at a velocity or force smaller than this
             if vector_x > 0.0001:
@@ -365,7 +386,7 @@ class Simulation:
             self.window.blit(text, text_rect)
 
         # same logic for the vector in the y-direction
-        if vector_y > 0.0001 or vector_y < 0.0001:
+        if abs(vector_y) > 0.0001:
             if vector_y > 0.0001:
                 vertical_arrowhead_points = [(vertical_end_pos[0] - arrowhead_size, vertical_end_pos[1]),
                                              (vertical_end_pos[0], vertical_end_pos[1] + arrowhead_size),
@@ -475,8 +496,8 @@ class Simulation:
                         cursor.execute(insert_ball_query, (
                             obj.name, project_id, "Ball",
                             obj.body.position[0], obj.body.position[1],
-                            obj.body.velocity[0], obj.body.velocity[1],
-                            obj.force_x, obj.force_y,
+                            *self.__to_user(*obj.body.velocity),   # m/s, up positive
+                            *self.__to_user(obj.force_x, obj.force_y),  # N, up positive
                             obj.body.angle, obj.body.mass,
                             obj.shape.friction, obj.shape.elasticity,
                             self.__pixels_to_metres(obj.radius)
@@ -487,8 +508,8 @@ class Simulation:
                         cursor.execute(insert_block_query, (
                             obj.name, project_id, "Block",
                             obj.body.position[0], obj.body.position[1],
-                            obj.body.velocity[0], obj.body.velocity[1],
-                            obj.force_x, obj.force_y,
+                            *self.__to_user(*obj.body.velocity),   # m/s, up positive
+                            *self.__to_user(obj.force_x, obj.force_y),  # N, up positive
                             obj.body.angle, obj.body.mass,
                             obj.shape.friction, obj.shape.elasticity,
                             self.__pixels_to_metres(obj.size[0]), self.__pixels_to_metres(obj.size[1])

@@ -1,3 +1,5 @@
+from decimal import Decimal, ROUND_HALF_UP
+
 from PyQt5.QtWidgets import QMainWindow
 from PyQt5 import QtCore, QtGui, QtWidgets
 
@@ -178,6 +180,8 @@ class Settings(QMainWindow):
                 "WHERE userID = %s"
         cursor.execute(query, (self.username,))
         correct_answers = cursor.fetchone()[0]
+        if correct_answers is None:     # SUM returns NULL when the user has no answers
+            correct_answers = 0
 
         self.correct_answers_label.setText(f"Correct answers: {correct_answers}")
 
@@ -187,9 +191,11 @@ class Settings(QMainWindow):
         accuracy = cursor.fetchone()[0]
 
         if accuracy is not None:
-            self.accuracy_label.setText(f"Accuracy: {accuracy*100}%")  # x 100 to make it a percentage
+            # x 100 to make it a percentage, rounded to a whole number (halves round up)
+            percentage = (Decimal(str(accuracy)) * 100).quantize(Decimal("1"), rounding=ROUND_HALF_UP)
+            self.accuracy_label.setText(f"Accuracy: {percentage}%")
         else:
-            self.accuracy_label.setText(f"Accuracy: {accuracy}")
+            self.accuracy_label.setText("Accuracy: 0%")     # AVG returns NULL when the user has no answers
 
     def __delete_stats(self):
         query = "DELETE FROM ProgressTracker " \

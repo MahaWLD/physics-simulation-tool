@@ -52,7 +52,7 @@ class Ball(Object):
 
     def create_shape(self):
         self.body.position = self.pos
-        self.shape.mass = int(self.mass)
+        self.shape.mass = self.mass
         self.shape.elasticity = self.elasticity
         self.shape.friction = self.friction
         self.space.add(self.body, self.shape)

@@ -1,3 +1,5 @@
+import math
+
 from PyQt5.QtWidgets import QWidget
 from PyQt5 import QtCore, QtGui, QtWidgets
 
@@ -157,6 +159,14 @@ class SceneObjectProperties(QWidget):
         self.remove_all_forces_button.setGeometry(QtCore.QRect(40, 211, 201, 23))
         self.remove_all_forces_button.setStyleSheet("background-color:rgb(111, 212, 255)")
 
+        # short messages, e.g. when the selected object is no longer in the scene
+        self.status_label = QtWidgets.QLabel(self.groupBox_2)
+        self.status_label.setGeometry(QtCore.QRect(10, 363, 255, 18))
+        font = QtGui.QFont()
+        font.setPointSize(10)
+        self.status_label.setFont(font)
+        self.status_label.setAlignment(QtCore.Qt.AlignCenter)
+
         self.scene_properties_label.setText("Scene properties")
         self.gravitational_acceleration_label.setText("Gravitational acceleration:")
         self.earth_gravitational_acceleration_button.setText("Earth")
@@ -192,6 +202,11 @@ class SceneObjectProperties(QWidget):
         self.apply_force_button.clicked.connect(self.__show_apply_force_window)
         self.remove_all_forces_button.clicked.connect(self.__remove_all_forces)
         self.delete_object_button.clicked.connect(self.__delete_object_selected)
+
+        # connected once, here: connecting them each time properties were shown added a duplicate
+        # connection every time, so one click ran the action several times
+        self.velocity_vectors_checkbox.stateChanged.connect(self.__show_hide_velocity_vectors)
+        self.force_vectors_checkbox.stateChanged.connect(self.__show_hide_force_vectors)
 
         self.gravitational_acceleration_spinbox.textChanged.connect(self.__edit_properties)
 
@@ -234,18 +249,27 @@ class SceneObjectProperties(QWidget):
                 object_selected = obj
                 return object_selected
 
+    def __object_in_scene(self):
+        # the list doesn't refresh by itself, so the selected object may have left the screen, been deleted
+        # or been undone; if so, refresh the list and say so rather than acting on an object that has gone
+        obj = self.__find_object_selected()
+        if obj in self.__simulation.objects:
+            return obj
+        name = self.object_selected_combobox.currentText()
+        self.__update_object_combobox()
+        self.status_label.setText(f"{name} is no longer in the scene" if name else "Select an object first")
+        return None
+
     def __display_properties(self):
         obj = self.__find_object_selected()
+        self.status_label.setText("")
 
-        if hasattr(obj, "show_velocity_vectors"):
-            if obj.show_velocity_vectors:
-                self.velocity_vectors_checkbox.setChecked(True)
-        if hasattr(obj, "show_force_vectors"):
-            if obj.show_force_vectors:
-                self.force_vectors_checkbox.setChecked(True)
-
-        self.velocity_vectors_checkbox.stateChanged.connect(self.__show_hide_velocity_vectors)
-        self.force_vectors_checkbox.stateChanged.connect(self.__show_hide_force_vectors)
+        # show this object's settings without running the checkboxes' actions
+        for checkbox, setting in ((self.velocity_vectors_checkbox, "show_velocity_vectors"),
+                                  (self.force_vectors_checkbox, "show_force_vectors")):
+            checkbox.blockSignals(True)
+            checkbox.setChecked(getattr(obj, setting, False))
+            checkbox.blockSignals(False)
 
         if hasattr(obj, "mass"):
             self.mass_spinbox.setValue(obj.shape.mass)
@@ -284,6 +308,10 @@ class SceneObjectProperties(QWidget):
         self.__simulation.edit_gravitational_acceleration(gravitational_acceleration)
 
         obj = self.__find_object_selected()
+        if obj is None:
+            if self.object_selected_combobox.currentText():
+                self.__object_in_scene()  # the selected object has gone: refresh the list and say so
+            return
         properties_data = {
             "mass": float(self.mass_spinbox.value()),
             "elasticity": float(self.elasticity_spinbox.value()),
@@ -302,24 +330,34 @@ class SceneObjectProperties(QWidget):
             self.object_selected_combobox.addItem(obj.name)
 
     def __delete_object_selected(self):
-        object_selected = self.__find_object_selected()
+        object_selected = self.__object_in_scene()
+        if object_selected is None:
+            return
         self.__simulation.delete_object(object_selected, True)
+        self.__update_object_combobox()  # take the deleted object out of the list
 
+    # the checkboxes set the object's setting to match, rather than toggling it, so the two can't drift apart
     def __show_hide_velocity_vectors(self):
-        obj = self.__find_object_selected()
-        obj.toggle_velocity_vectors()
+        obj = self.__object_in_scene()
+        if obj is not None:
+            obj.show_velocity_vectors = self.velocity_vectors_checkbox.isChecked()
 
     def __show_hide_force_vectors(self):
-        obj = self.__find_object_selected()
-        obj.toggle_force_vectors()
+        obj = self.__object_in_scene()
+        if obj is not None:
+            obj.show_force_vectors = self.force_vectors_checkbox.isChecked()
 
     def __show_apply_force_window(self):
-        obj = self.__find_object_selected()
+        obj = self.__object_in_scene()
+        if obj is None:
+            return
         self.apply_force_window = ForceInput(self.__simulation, obj)
         self.apply_force_window.show()
 
     def __remove_all_forces(self):
-        obj = self.__find_object_selected()
+        obj = self.__object_in_scene()
+        if obj is None:
+            return
         obj.force_x = 0
         obj.force_y = 0
 
@@ -327,7 +365,7 @@ class SceneObjectProperties(QWidget):
 class ForceInput(QWidget):
     def __init__(self, simulation, obj):
         super().__init__()
-        self.__WIDTH, self.__HEIGHT = 425, 174
+        self.__WIDTH, self.__HEIGHT = 425, 195  # room for the error message under the tabs
         self.__simulation = simulation
         self.__object = obj
         self.__initUI()
@@ -435,6 +473,13 @@ class ForceInput(QWidget):
         self.apply_force_label.setFont(font)
         self.apply_force_label.setAlignment(QtCore.Qt.AlignCenter)
 
+        self.invalid_label = QtWidgets.QLabel(self)  # shows what is wrong with the input, if anything
+        self.invalid_label.setGeometry(QtCore.QRect(13, 166, 401, 21))
+        font = QtGui.QFont()
+        font.setPointSize(11)
+        self.invalid_label.setFont(font)
+        self.invalid_label.setStyleSheet("color: red")
+
         self.apply_force_label.setText("Apply force")
         self.x_label.setText("Horizontal:")
         self.y_label.setText("Vertical:")
@@ -449,34 +494,41 @@ class ForceInput(QWidget):
         self.done_button.clicked.connect(self.__collect_data)
         self.done_button_2.clicked.connect(self.__collect_data)
 
+    @staticmethod
+    def __read_number(text_edit, field):
+        # an empty box counts as 0; the message names the field so the user knows what to correct
+        text = text_edit.toPlainText()
+        if text == "":
+            return 0.0
+        try:
+            number = float(text)
+        except ValueError:
+            raise ValueError(f"{field} must be a number") from None
+        if not math.isfinite(number):  # float() also accepts "nan" and "inf"
+            raise ValueError(f"{field} must be a number")
+        return number
+
     def __collect_data(self):
-        self.close()
         button = self.sender()
+        resolved = button == self.done_button  # which tab's Done button was pressed
         force_data = {"object": self.__object}
 
-        if button == self.done_button:
-            force_x = self.x_text_edit.toPlainText()
-            force_y = self.y_text_edit.toPlainText()
-            if force_x == "":
-                force_x = 0
-            if force_y == "":
-                force_y = 0
-            try:
-                force_data["force_x"] = float(force_x)
-                force_data["force_y"] = float(force_y)
-                self.__simulation.apply_force_to_object(self.__object, force_data, resolved=True)
-            except Exception as e:  # if something invalid is inputted
-                print("Error", e)
-        else:
-            force = self.force_text_edit.toPlainText()
-            angle = self.angle_text_edit.toPlainText()
-            if force == "":
-                force = 0
-            if angle == "":
-                angle = 0
-            try:
-                force_data["force"] = float(force)
-                force_data["angle"] = float(angle)
-                self.__simulation.apply_force_to_object(self.__object, force_data, resolved=False)
-            except Exception as e:
-                print("Error", e)
+        try:
+            if resolved:
+                force_data["force_x"] = self.__read_number(self.x_text_edit, "Horizontal force")
+                force_data["force_y"] = self.__read_number(self.y_text_edit, "Vertical force")
+            else:
+                force_data["force"] = self.__read_number(self.force_text_edit, "Force")
+                force_data["angle"] = self.__read_number(self.angle_text_edit, "Angle")
+        except ValueError as ve:  # if something invalid is inputted, keep the form open
+            self.invalid_label.setText(str(ve))
+            return
+
+        try:
+            self.__simulation.apply_force_to_object(self.__object, force_data, resolved=resolved)
+        except Exception as e:
+            self.invalid_label.setText(f"Could not apply the force: {e}")
+            return
+
+        self.invalid_label.setText("")
+        self.close()
