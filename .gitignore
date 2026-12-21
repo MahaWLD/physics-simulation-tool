@@ -13,3 +13,6 @@ Thumbs.db
 
 # Runtime state the app rewrites while running (simulation.py creates it if missing)
 simulation_state.json
+
+# Graph data the "Save as CSV" button writes (replaced on every export)
+object_data.csv

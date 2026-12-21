@@ -1,9 +1,12 @@
+import sys
+
 from PyQt5.QtWidgets import QMainWindow
 from PyQt5 import QtCore, QtGui, QtWidgets
 
 import mysql.connector
 from mysql.connector import errorcode
 from database import cursor, db
+from passwords import MIN_LENGTH, hash_password, needs_rehash, reject_unknown_user, verify_password
 
 from Pages.main_menu import MainMenu
 from Pages.saved_projects_page import SavedProjectsPage
@@ -12,10 +15,10 @@ from Pages.question_editor_page import QuestionEditorPage
 from Pages.student_results_page import StudentProgressPage
 from Pages.user_pages import remove_user_pages
 
-import hashlib
-
 
 class AddUser(QMainWindow):
+    __WRONG_SIGN_IN = "Username or password incorrect"
+
     def __init__(self, stack):
         super().__init__(stack)
         self.__stack = stack
@@ -91,6 +94,7 @@ class AddUser(QMainWindow):
         self.password_entry_2 = QtWidgets.QLineEdit(self.SignupTab)
         self.password_entry_2.setGeometry(QtCore.QRect(400, 120, 191, 31))
         self.password_entry_2.setEchoMode(QtWidgets.QLineEdit.Password)
+        self.password_entry_2.setPlaceholderText(f"At least {MIN_LENGTH} characters")
         font = QtGui.QFont()
         font.setPointSize(12)
         self.password_entry_2.setFont(font)
@@ -184,7 +188,6 @@ class AddUser(QMainWindow):
         # fetch username and password
         username = self.username_entry.text()
         password = self.password_entry.text()
-        hashed_password = hashlib.sha256(password.encode()).hexdigest()  # hash password
 
         if username == "":
             self.invalid_label.setText("Enter a username")
@@ -196,17 +199,37 @@ class AddUser(QMainWindow):
             cursor.execute(query, (username,))
             user = cursor.fetchone()
 
-            if user:
-                stored_password = user[1]
-                if hashed_password == stored_password:  # if password entered matches password in database
-                    account_type = user[2]  # assign account type
-                    self.__open_main_menu(username, account_type)   # showing their name confirms the sign-in
-                else:
-                    self.invalid_label.setText("Password incorrect")
+            # A wrong password and an unknown username look the same, in message and in time taken,
+            # so sign-in can't be used to find out which usernames exist
+            if user is None:
+                reject_unknown_user(password)
+                self.invalid_label.setText(self.__WRONG_SIGN_IN)
+            elif verify_password(password, user[1]):  # if password entered matches the stored hash
+                if needs_rehash(user[1]):
+                    self.__upgrade_stored_password(username, password)
+                account_type = user[2]  # assign account type
+                self.__open_main_menu(username, account_type)   # showing their name confirms the sign-in
             else:
-                self.invalid_label.setText("Username not found")
+                self.invalid_label.setText(self.__WRONG_SIGN_IN)
         except mysql.connector.Error as error:  # shown rather than raised, which would close the app
             self.__show_database_problem("Couldn't sign in", error)
+
+    def __upgrade_stored_password(self, username, password):
+        """Replace an older, weaker stored hash with a new one, now the password is known to be right.
+
+        The old hash still works, so if this fails the user is signed in anyway and it's tried again next time.
+        """
+        try:
+            query = "UPDATE Credentials SET password = %s WHERE username = %s"
+            cursor.execute(query, (hash_password(password), username))
+            db.commit()
+        except mysql.connector.Error as error:
+            try:
+                db.rollback()
+            except mysql.connector.Error:
+                pass    # the connection has probably gone, which ends the transaction anyway
+            print(f"Warning: couldn't update the stored password for '{username}'. "
+                  f"It will be tried again at the next sign-in. Details: {error}", file=sys.stderr)
 
     def __signup(self):
         username = self.username_entry_2.text()
@@ -225,10 +248,14 @@ class AddUser(QMainWindow):
             self.invalid_label_2.setText("Enter a password")
             return
 
+        if len(password) < MIN_LENGTH:
+            self.invalid_label_2.setText(f"Password must be at least {MIN_LENGTH} characters")
+            return
+
         if password != confirm_password:
             self.invalid_label_2.setText("Passwords do not match")
         else:
-            hashed_password = hashlib.sha256(password.encode()).hexdigest()
+            hashed_password = hash_password(password)
 
             try:
                 query = "INSERT INTO Credentials (username, password, account_type) VALUES (%s, %s, %s)"

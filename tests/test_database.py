@@ -13,6 +13,9 @@ class FakeCursor:
     def execute(self, query, params=()):
         pass
 
+    def fetchone(self):
+        return None  # e.g. no row from the password column check, so nothing is altered
+
 
 class FakeConnection:
     def cursor(self):

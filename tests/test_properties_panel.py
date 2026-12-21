@@ -5,6 +5,8 @@ or what the user is typing. Between refreshes the list can still show an object 
 buttons must not act on it (that crashed the app), they refresh the list and say so instead.
 One click on a vector checkbox must change the setting exactly once.
 The property boxes show units, keep values within sensible limits, and every label and value fits.
+The gravity box shows the gravity the scene is using, with its planet highlighted, whenever the panel is
+opened or shown again; opening or showing the panel never changes the scene or applies edits.
 """
 import sys
 import time
@@ -394,3 +396,119 @@ def test_nothing_overlaps_or_sticks_out(panel):
                     if child.isVisibleTo(panel)]
         assert overlaps(children) == []
         assert [describe(child) for child in children if not group.rect().contains(child.geometry())] == []
+
+
+# ---- Scene gravity --------------------------------------------------------------------------
+
+@pytest.fixture
+def open_panel(app, sim):
+    """Open a new panel, as the simulator page does each time its button is pressed."""
+    from SimulationTabs.scene_object_properties_tab import SceneObjectProperties
+    opened = []
+
+    def open_new():
+        widget = SceneObjectProperties(sim)
+        widget.show()
+        app.processEvents()
+        opened.append(widget)
+        return widget
+
+    yield open_new
+    for widget in opened:
+        widget.close()
+
+
+def highlighted_planets(panel):
+    buttons = [panel.earth_gravitational_acceleration_button, panel.moon_gravitational_acceleration_button,
+               panel.mars_gravitational_acceleration_button, panel.jupiter_gravitational_acceleration_button]
+    return [button.text() for button in buttons if "rgb(96, 220, 137)" in button.styleSheet()]
+
+
+def shown_gravity(panel):
+    return panel.gravitational_acceleration_spinbox.value()
+
+
+def test_the_scene_reports_its_gravity_in_metres_per_second_squared(sim):
+    assert sim.get_current_gravitational_acceleration() == pytest.approx(9.8)  # Earth's, to start with
+    sim.edit_gravitational_acceleration(1.6)
+    assert sim.space.gravity[1] == pytest.approx(1.6 * 50)  # stored in pixels, pointing down the screen
+    assert sim.get_current_gravitational_acceleration() == pytest.approx(1.6)  # but reported positive
+
+
+@pytest.mark.parametrize("planet", ["Earth", "Moon", "Mars", "Jupiter"])
+def test_the_panel_opens_showing_the_scenes_gravity(open_panel, sim, planet):
+    sim.edit_gravitational_acceleration(sim.get_gravitational_acceleration(planet))
+    panel = open_panel()
+    assert shown_gravity(panel) == pytest.approx(sim.get_gravitational_acceleration(planet))
+    assert highlighted_planets(panel) == [planet]
+
+
+def test_a_planet_chosen_is_still_shown_when_the_panel_is_opened_again(open_panel, panel, sim):
+    panel.moon_gravitational_acceleration_button.click()
+    assert highlighted_planets(panel) == ["Moon"]
+    panel.close()
+
+    reopened = open_panel()
+    assert shown_gravity(reopened) == pytest.approx(1.6)  # used to say Earth's 9.8
+    assert highlighted_planets(reopened) == ["Moon"]
+    assert sim.get_current_gravitational_acceleration() == pytest.approx(1.6)  # objects still fall with it
+
+
+def test_the_panel_catches_up_when_shown_again(panel, sim):
+    panel.close()
+    sim.edit_gravitational_acceleration(sim.get_gravitational_acceleration("Mars"))
+    panel.show()  # e.g. restored after being minimised
+    assert shown_gravity(panel) == pytest.approx(3.7)
+    assert highlighted_planets(panel) == ["Mars"]
+
+
+def test_a_gravity_of_the_users_own_highlights_no_planet(open_panel, sim):
+    sim.edit_gravitational_acceleration(5.0)
+    panel = open_panel()
+    assert shown_gravity(panel) == pytest.approx(5.0)
+    assert highlighted_planets(panel) == []
+
+
+def test_typing_a_gravity_highlights_the_matching_planet_or_none(panel, sim):
+    box = panel.gravitational_acceleration_spinbox
+    for typed, planets in [("5", []), ("1.6", ["Moon"])]:
+        box.setFocus()
+        box.selectAll()
+        QTest.keyClicks(box, typed)
+        assert sim.get_current_gravitational_acceleration() == pytest.approx(float(typed))  # applied as typed
+        assert highlighted_planets(panel) == planets
+
+
+def test_opening_or_showing_the_panel_changes_nothing(panel, sim, monkeypatch):
+    first, _ = sim.objects
+    select(panel, first.name)
+    box = panel.mass_spinbox
+    box.setFocus()
+    box.selectAll()
+    QTest.keyClicks(box, "7.5")  # typed but not confirmed
+    panel.close()
+
+    sim.edit_gravitational_acceleration(sim.get_gravitational_acceleration("Moon"))  # changed while closed
+    gravity_edits = []
+    monkeypatch.setattr(sim, "edit_gravitational_acceleration", gravity_edits.append)
+    panel.show()
+
+    assert shown_gravity(panel) == pytest.approx(1.6)
+    assert gravity_edits == []
+    assert sim.get_current_gravitational_acceleration() == pytest.approx(1.6)
+    assert first.shape.mass == 2.0  # the typed mass isn't applied either
+
+
+@pytest.mark.parametrize("gravity", [150, -9.8, 9.876], ids=["above the limit", "upwards", "three decimal places"])
+def test_confirm_edits_keeps_a_gravity_the_box_cannot_show(open_panel, sim, gravity):
+    sim.add_object(ball_data(position=(300, 300)), resolved=True)
+    sim.edit_gravitational_acceleration(gravity)
+    panel = open_panel()
+    obj = sim.objects[0]
+    select(panel, obj.name)
+
+    panel.mass_spinbox.setValue(3.5)
+    panel.confirm_edits_button.click()
+
+    assert obj.shape.mass == pytest.approx(3.5)
+    assert sim.get_current_gravitational_acceleration() == pytest.approx(gravity)  # not kept to the box's limits

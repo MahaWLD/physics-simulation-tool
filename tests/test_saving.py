@@ -166,6 +166,109 @@ def test_failed_open_raises_instead_of_printing(make_sim, database):
         sim.load_project("Lab 1")
 
 
+# ---- Frame rate ---------------------------------------------------------------------------
+
+def test_opening_a_project_restores_its_frame_rate(make_sim, database):
+    sim = make_sim()
+    sim.change_fps(30)
+    sim.save_as_project("Lab 1")
+
+    loaded = make_sim()
+    loaded.load_project("Lab 1")
+    assert loaded.FPS == 30
+    assert loaded.DT == pytest.approx(1 / 30)   # the time step follows the frame rate
+
+
+def test_frame_rate_is_restored_for_a_project_with_no_objects(make_sim, database):
+    sim = make_sim()
+    sim.change_fps(45)
+    sim.save_as_project("Empty")
+
+    loaded = make_sim()
+    loaded.load_project("Empty")
+    assert loaded.FPS == 45
+
+
+def test_each_project_opens_at_its_own_frame_rate(make_sim, database):
+    for name, fps in [("Slow", 10), ("Fast", 100)]:
+        sim = make_sim()
+        sim.change_fps(fps)
+        sim.save_as_project(name)
+    other_user = make_sim()
+    other_user.username = "someone else"
+    other_user.change_fps(20)
+    other_user.save_as_project("Slow")   # same name, another user's project
+
+    for name, fps in [("Slow", 10), ("Fast", 100)]:
+        loaded = make_sim()
+        loaded.load_project(name)
+        assert loaded.FPS == fps
+
+
+def test_velocities_and_forces_keep_their_units_at_a_restored_frame_rate(make_sim, database):
+    from helpers import velocity_m
+
+    sim = make_sim()
+    sim.change_fps(25)
+    sim.add_object(ball_data(initial_velocity_x=3, initial_velocity_y=4), resolved=True)
+    ball = user_objects(sim)[0]
+    sim.apply_force_to_object(ball, {"force_x": 10, "force_y": 5}, resolved=True)
+    sim.save_as_project("Lab 1")
+
+    loaded = make_sim()
+    loaded.load_project("Lab 1")
+    restored = user_objects(loaded)[0]
+    assert loaded.FPS == 25
+    assert velocity_m(restored) == pytest.approx((3, 4), abs=0.01)     # m/s, up positive
+    assert (restored.force_x, restored.force_y) == pytest.approx((ball.force_x, ball.force_y), abs=0.01)
+
+
+def save_with_fps(sim, database, name, fps):
+    """Save a project, then change its stored frame rate, as editing the database by hand would."""
+    sim.save_as_project(name)
+    database.execute("UPDATE SavedProjects SET FPS = %s WHERE project_name = %s", (fps, name))
+
+
+@pytest.mark.parametrize("saved, opened", [(500, "maximum"), (101, "maximum"), (9, "minimum"), (0, "minimum"),
+                                           (-30, "minimum"), (None, 60)])
+def test_saved_frame_rate_outside_the_slider_is_brought_within_it(app, make_sim, database, saved, opened):
+    from Pages.settings import Settings
+
+    parent = QtWidgets.QWidget()    # the app passes its page window as the parent
+    slider = Settings(parent).fps_slider
+    expected = {"maximum": slider.maximum(), "minimum": slider.minimum()}.get(opened, opened)
+    save_with_fps(make_sim(), database, "Lab 1", saved)
+
+    loaded = make_sim()
+    loaded.load_project("Lab 1")
+    assert loaded.FPS == expected
+    assert loaded.DT == pytest.approx(1 / expected)
+
+
+def test_simulator_settings_show_the_opened_projects_frame_rate(app, make_sim, database, monkeypatch):
+    import pygame
+    from Pages.simulator_page import SimulatorPage
+
+    sim = make_sim()
+    sim.change_fps(30)
+    sim.save_as_project("Lab 1")
+    loaded = make_sim()
+    loaded.load_project("Lab 1")
+
+    monkeypatch.setattr(pygame.time, "set_timer", lambda *args, **kwargs: None)
+    settings = SimulatorPage(loaded).settings_window
+    settings.show()
+    try:
+        assert settings.fps_label.text() == "FPS: 30"
+        assert settings.fps_slider.value() == 30
+        assert loaded.FPS == 30     # showing the value doesn't change it
+
+        settings.fps_slider.setValue(50)    # and the slider still changes it
+        assert loaded.FPS == 50 and settings.fps_label.text() == "FPS: 50"
+    finally:
+        settings.close()
+
+
 # ---- Save window --------------------------------------------------------------------------
 
 @pytest.fixture

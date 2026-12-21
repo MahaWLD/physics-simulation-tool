@@ -14,7 +14,8 @@ set-up described in the README:
     SIM_DB_NAME      simulation_db
 
 The database itself must already exist. The tables are created on first
-connection if they are missing.
+connection if they are missing, and older tables are brought up to date (see
+_widen_password_column).
 
 Existing code keeps using `from database import cursor, db`: both names stand in
 for the real connection and cursor, and connect when first used.
@@ -25,6 +26,8 @@ import mysql.connector
 
 _connection = None
 _cursor = None
+
+PASSWORD_COLUMN_LENGTH = 255    # room for the salted hashes made by passwords.py, with space to spare
 
 
 def connection_settings():
@@ -47,6 +50,7 @@ def get_connection():
         )
         cursor = connection.cursor()
         _create_tables(cursor)
+        _widen_password_column(cursor)
         connection.commit()
         _connection, _cursor = connection, cursor  # only kept once set-up has succeeded
     return _connection
@@ -59,11 +63,11 @@ def get_cursor():
 
 
 def _create_tables(cursor):
-    cursor.execute('''CREATE TABLE IF NOT EXISTS Credentials(
+    cursor.execute(f'''CREATE TABLE IF NOT EXISTS Credentials(
                    username VARCHAR(50) PRIMARY KEY NOT NULL,
-                   password VARCHAR(64) NOT NULL,
+                   password VARCHAR({PASSWORD_COLUMN_LENGTH}) NOT NULL,
                    account_type CHAR(1) NOT NULL)''')
-    # using hash 256 bits
+    # password holds a salted hash from passwords.py, never the password itself
 
     cursor.execute('''CREATE TABLE IF NOT EXISTS SavedProjects(
                     projectID int PRIMARY KEY NOT NULL AUTO_INCREMENT,
@@ -103,6 +107,20 @@ def _create_tables(cursor):
                     result BOOLEAN,
                     PRIMARY KEY (userID, questionID)
                     )''')
+
+
+def _widen_password_column(cursor):
+    """Make room for salted password hashes in a Credentials table made when the column held only 64 characters.
+
+    CREATE TABLE IF NOT EXISTS leaves an existing table as it is, so the column is checked here instead. It's only
+    changed when it's too short, so this is safe to run on every start, and widening a VARCHAR keeps its values.
+    """
+    cursor.execute("SELECT CHARACTER_MAXIMUM_LENGTH FROM INFORMATION_SCHEMA.COLUMNS "
+                   "WHERE TABLE_SCHEMA = DATABASE() AND LOWER(TABLE_NAME) = 'credentials' AND COLUMN_NAME = 'password'")
+    # LOWER: MySQL on Windows stores table names in lower case, so match either spelling
+    row = cursor.fetchone()
+    if row is not None and row[0] is not None and int(row[0]) < PASSWORD_COLUMN_LENGTH:
+        cursor.execute(f"ALTER TABLE Credentials MODIFY password VARCHAR({PASSWORD_COLUMN_LENGTH}) NOT NULL")
 
 
 class _ConnectOnFirstUse:

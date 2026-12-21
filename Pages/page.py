@@ -12,8 +12,9 @@ class Page(QMainWindow):
     def __init__(self):
         super().__init__()
         self._WIDTH, self._HEIGHT = 1600, 900
+        # this page's own Settings window; the display preferences it shows (dark mode, still background and
+        # the grid) are shared by every page, so a change on one page applies to them all
         self.settings_window = Settings(self)
-        self.settings_window.show_grid = True
         self.__step = 0
         self.__PAGE_BG_COLOUR = 180, 206, 222
         self._initUI()

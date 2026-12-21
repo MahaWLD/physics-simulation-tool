@@ -10,6 +10,14 @@ def app():
     return QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
 
 
+@pytest.fixture(autouse=True)
+def fresh_preferences(monkeypatch):
+    """Start each test with the default preferences: every page shares them while the app runs."""
+    import Pages.settings
+
+    monkeypatch.setattr(Pages.settings, "preferences", Pages.settings.Preferences())
+
+
 @pytest.fixture
 def page(app, monkeypatch):
     from Pages.page import Page

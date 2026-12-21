@@ -590,6 +590,10 @@ class Simulation:
     def edit_gravitational_acceleration(self, acceleration):
         self.space.gravity = (0, self.__metres_to_pixels(acceleration))
 
+    def get_current_gravitational_acceleration(self):
+        # the gravity the scene is using now, in m/s² and positive downwards: the reverse of the method above
+        return self.__pixels_to_metres(self.space.gravity[1])
+
     @staticmethod
     def edit_object_properties(obj, data):
         if hasattr(obj, "mass"):
@@ -704,6 +708,16 @@ class Simulation:
 
     def load_project(self, project_name):
         # adds this user's saved project to the scene; errors are raised for the saved projects page to show
+
+        # restore the frame rate it was saved with; change_fps sets the time step to match
+        query = "SELECT FPS FROM SavedProjects WHERE project_name = %s AND userID = %s LIMIT 1"
+        cursor.execute(query, (project_name, self.username))
+        project = cursor.fetchone()
+        if project is not None and project[0] is not None:     # otherwise it keeps the default
+            # the Settings window's slider goes from 10 to 100 FPS, the only values the app saves; anything else
+            # (from editing the database) is brought within that range, which also avoids dividing by 0
+            self.change_fps(min(max(int(project[0]), 10), 100))
+
         query = '''
             SELECT o.object_name, o.object_type, o.position_x, o.position_y,
             o.velocity_x, o.velocity_y, o.force_x, o.force_y, o.angle, o.mass, o.friction, o.elasticity,

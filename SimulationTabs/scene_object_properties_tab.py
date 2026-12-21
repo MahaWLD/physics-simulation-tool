@@ -13,6 +13,7 @@ class SceneObjectProperties(QWidget):
         self.__WIDTH, self.__HEIGHT = 330, 590
         self.__simulation = simulation
         self.__shown_values = {}  # what each property box was last set to (see __edit_properties)
+        self.__shown_gravity = None  # likewise for the gravitational acceleration box
         self.__initIU()
         self.__update_object_combobox()
 
@@ -24,6 +25,7 @@ class SceneObjectProperties(QWidget):
 
     def showEvent(self, event):
         super().showEvent(event)
+        self.__show_scene_gravity()  # it may have changed while the panel was closed
         self.__refresh_list_if_scene_changed()
         self.__list_refresh_timer.start()
 
@@ -81,6 +83,13 @@ class SceneObjectProperties(QWidget):
         self.jupiter_gravitational_acceleration_button = QtWidgets.QPushButton(self.groupBox)
         self.jupiter_gravitational_acceleration_button.setGeometry(QtCore.QRect(222, 99, 64, 31))
         self.jupiter_gravitational_acceleration_button.setStyleSheet("background-color: white")
+
+        self.__planet_buttons = {
+            "Earth": self.earth_gravitational_acceleration_button,
+            "Moon": self.moon_gravitational_acceleration_button,
+            "Mars": self.mars_gravitational_acceleration_button,
+            "Jupiter": self.jupiter_gravitational_acceleration_button
+        }
 
         self.groupBox_2 = QtWidgets.QGroupBox(self)
         self.groupBox_2.setGeometry(QtCore.QRect(16, 166, 298, 408))
@@ -218,15 +227,13 @@ class SceneObjectProperties(QWidget):
         self.confirm_edits_button.setText("Confirm edits")
         self.delete_object_button.setText("Delete object")
 
-        self.gravitational_acceleration_spinbox.setValue(self.__simulation.get_gravitational_acceleration("Earth"))
+        self.__show_scene_gravity()
 
         self.__button_actions()
 
     def __button_actions(self):
-        self.earth_gravitational_acceleration_button.clicked.connect(self.__edit_gravitational_acceleration)
-        self.moon_gravitational_acceleration_button.clicked.connect(self.__edit_gravitational_acceleration)
-        self.mars_gravitational_acceleration_button.clicked.connect(self.__edit_gravitational_acceleration)
-        self.jupiter_gravitational_acceleration_button.clicked.connect(self.__edit_gravitational_acceleration)
+        for button in self.__planet_buttons.values():
+            button.clicked.connect(self.__edit_gravitational_acceleration)
 
         self.object_selected_combobox.currentIndexChanged.connect(self.__display_properties)
         self.confirm_edits_button.clicked.connect(self.__edit_properties)
@@ -240,37 +247,30 @@ class SceneObjectProperties(QWidget):
         self.force_vectors_checkbox.stateChanged.connect(self.__show_hide_force_vectors)
 
         self.gravitational_acceleration_spinbox.textChanged.connect(self.__edit_properties)
+        self.gravitational_acceleration_spinbox.valueChanged.connect(self.__highlight_planet_button)
+
+    def __show_scene_gravity(self):
+        # show the gravity the scene is using. Signals are blocked because setting the box would otherwise run
+        # __edit_properties, which applies the gravity and any object edits
+        box = self.gravitational_acceleration_spinbox
+        box.blockSignals(True)
+        box.setValue(self.__simulation.get_current_gravitational_acceleration())
+        box.blockSignals(False)
+        self.__shown_gravity = box.value()
+        self.__highlight_planet_button()
+
+    def __highlight_planet_button(self):
+        # highlight the planet whose gravity the box shows, or none if it shows a value of the user's own
+        shown = self.gravitational_acceleration_spinbox.value()
+        for planet, button in self.__planet_buttons.items():
+            matches = math.isclose(shown, self.__simulation.get_gravitational_acceleration(planet), abs_tol=1e-9)
+            button.setStyleSheet("background-color: rgb(96, 220, 137);" if matches else "background-color: white")
 
     def __edit_gravitational_acceleration(self):
-        button = self.sender()
-
-        buttons = [
-            self.earth_gravitational_acceleration_button,
-            self.moon_gravitational_acceleration_button,
-            self.mars_gravitational_acceleration_button,
-            self.jupiter_gravitational_acceleration_button
-        ]
-
-        for i in buttons:
-            if button == i:
-                i.setStyleSheet("background-color: rgb(96, 220, 137);")
-            else:
-                i.setStyleSheet("background-color: white")
-
-        if button == self.earth_gravitational_acceleration_button:
-            self.gravitational_acceleration_spinbox.setValue(self.__simulation.get_gravitational_acceleration("Earth"))
-            self.__simulation.edit_gravitational_acceleration(self.__simulation.get_gravitational_acceleration("Earth"))
-        elif button == self.moon_gravitational_acceleration_button:
-            self.gravitational_acceleration_spinbox.setValue(self.__simulation.get_gravitational_acceleration("Moon"))
-            self.__simulation.edit_gravitational_acceleration(self.__simulation.get_gravitational_acceleration("Moon"))
-        elif button == self.mars_gravitational_acceleration_button:
-            self.gravitational_acceleration_spinbox.setValue(self.__simulation.get_gravitational_acceleration("Mars"))
-            self.__simulation.edit_gravitational_acceleration(self.__simulation.get_gravitational_acceleration("Mars"))
-        else:
-            self.gravitational_acceleration_spinbox.setValue(
-                self.__simulation.get_gravitational_acceleration("Jupiter"))
-            self.__simulation.edit_gravitational_acceleration(
-                self.__simulation.get_gravitational_acceleration("Jupiter"))
+        planet = next(name for name, button in self.__planet_buttons.items() if button == self.sender())
+        acceleration = self.__simulation.get_gravitational_acceleration(planet)
+        self.gravitational_acceleration_spinbox.setValue(acceleration)  # which highlights the planet's button
+        self.__simulation.edit_gravitational_acceleration(acceleration)
 
     def __find_object_selected(self):  # linear search
         obj_name = self.object_selected_combobox.currentText()
@@ -338,8 +338,12 @@ class SceneObjectProperties(QWidget):
             self.force_vectors_checkbox.setEnabled(False)
 
     def __edit_properties(self):
+        # like the property boxes below, the gravity box shows the scene's value rounded and kept within its
+        # limits, so apply it only once the user has changed it; until then the scene keeps its exact value
         gravitational_acceleration = self.gravitational_acceleration_spinbox.value()
-        self.__simulation.edit_gravitational_acceleration(gravitational_acceleration)
+        if gravitational_acceleration != self.__shown_gravity:
+            self.__simulation.edit_gravitational_acceleration(gravitational_acceleration)
+            self.__shown_gravity = gravitational_acceleration
 
         obj = self.__find_object_selected()
         if obj is None:

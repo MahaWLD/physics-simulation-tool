@@ -1,18 +1,76 @@
+import weakref
 from decimal import Decimal, ROUND_HALF_UP
 
 from PyQt5.QtWidgets import QMainWindow
-from PyQt5 import QtCore, QtGui, QtWidgets
+from PyQt5 import QtCore, QtGui, QtWidgets, sip
 
 from database import db, cursor
+
+
+class Preferences:
+    """The display preferences, shared by every page and its Settings window for as long as the app runs.
+
+    A change made in any page's Settings window applies to every page, including pages created later (such as
+    after signing in again). They aren't saved, so each run of the app starts with the defaults.
+    The frame rate and the statistics aren't here: they belong to one simulation and one user.
+    """
+
+    def __init__(self):
+        self.__dark_mode = False    # changes the menu pages' background colour
+        self.__still_background = False     # stops the menu pages' grid moving
+        self.__show_grid = True
+        self.__listeners = []   # weak references to the methods to call after a change
+
+    def add_listener(self, method):
+        # held weakly, so a closed page's Settings window isn't kept alive by this list
+        self.__listeners.append(weakref.WeakMethod(method))
+
+    def __changed(self):
+        for listener in list(self.__listeners):
+            method = listener()
+            if method is None:  # its window has gone
+                self.__listeners.remove(listener)
+            else:
+                method()
+
+    @property
+    def dark_mode(self):
+        return self.__dark_mode
+
+    @dark_mode.setter
+    def dark_mode(self, on):
+        if on != self.__dark_mode:
+            self.__dark_mode = on
+            self.__changed()
+
+    @property
+    def still_background(self):
+        return self.__still_background
+
+    @still_background.setter
+    def still_background(self, on):
+        if on != self.__still_background:
+            self.__still_background = on
+            self.__changed()
+
+    @property
+    def show_grid(self):
+        return self.__show_grid
+
+    @show_grid.setter
+    def show_grid(self, on):
+        if on != self.__show_grid:
+            self.__show_grid = on
+            self.__changed()
+
+
+preferences = Preferences()     # the one set of display preferences the whole app shares
 
 
 class Settings(QMainWindow):
     def __init__(self, stack):
         super().__init__(stack)
         self.__WIDTH, self.__HEIGHT = 500, 450
-        self.dark_mode = False
-        self.still_background = False   # stops the menu pages' grid moving
-        self.show_grid = True
         self.username = None
         self.simulation = None
         self.__stack = stack
@@ -22,6 +80,28 @@ class Settings(QMainWindow):
         self.tab_widget.setTabEnabled(1, False)     # disable statistics tab if there is no username
         self.fps_slider.setEnabled(False)       # disable when there is no simulation attribute
         self.default_fps_button.setEnabled(False)
+
+        # another page's Settings window can change the shared preferences while this one is open
+        preferences.add_listener(self.__show_preferences)
+
+    # the display preferences are the app's shared ones, so every page reads the same values
+    @property
+    def dark_mode(self):
+        return preferences.dark_mode
+
+    @property
+    def still_background(self):
+        return preferences.still_background
+
+    @property
+    def show_grid(self):
+        return preferences.show_grid
+
+    def showEvent(self, event):
+        # show the current values each time the window opens
+        self.__show_preferences()
+        self.__show_fps()
+        super().showEvent(event)
 
     def __initUI(self):
         self.setWindowTitle("Settings")
@@ -128,13 +208,8 @@ class Settings(QMainWindow):
         self.stats_label.setText("Interactive mode question statistics:")
         self.delete_stats_button.setText("Delete statistics")
 
-        if self.simulation:
-            self.fps_label.setText(f"FPS: {self.simulation.FPS}")
-        else:
-            self.fps_label.setText("FPS: 60")
-
-        if self.show_grid:
-            self.show_grid_checkbox.setChecked(True)
+        self.__show_fps()
+        self.__show_preferences()
 
         self.__button_actions()
 
@@ -147,19 +222,29 @@ class Settings(QMainWindow):
         self.default_fps_button.clicked.connect(self.__set_default_fps)
 
     def __toggle_grid(self):
-        if self.show_grid_checkbox.isChecked():
-            self.show_grid = True
-        else:
-            self.show_grid = False
+        preferences.show_grid = self.show_grid_checkbox.isChecked()
 
     def __toggle_dark_mode(self):
-        if self.dark_mode_checkbox.isChecked():
-            self.dark_mode = True
-        else:
-            self.dark_mode = False
+        preferences.dark_mode = self.dark_mode_checkbox.isChecked()
 
     def __toggle_still_background(self):
-        self.still_background = self.still_background_checkbox.isChecked()
+        preferences.still_background = self.still_background_checkbox.isChecked()
+
+    def __show_preferences(self):
+        # tick the boxes to match the shared preferences
+        if sip.isdeleted(self):     # Qt has closed the page this window belonged to, such as after logging out
+            return
+        self.dark_mode_checkbox.setChecked(preferences.dark_mode)
+        self.still_background_checkbox.setChecked(preferences.still_background)
+        self.show_grid_checkbox.setChecked(preferences.show_grid)
+
+    def __show_fps(self):
+        # show the simulation's frame rate, which is a saved project's own when one has been opened
+        fps = self.simulation.FPS if self.simulation else 60
+        self.fps_slider.blockSignals(True)  # only showing the value, so the simulation isn't changed
+        self.fps_slider.setValue(fps)
+        self.fps_slider.blockSignals(False)
+        self.fps_label.setText(f"FPS: {fps}")
 
     def set_username(self, username):
         self.username = username
@@ -170,6 +255,7 @@ class Settings(QMainWindow):
 
     def set_simulation(self, simulation):
         self.simulation = simulation
+        self.__show_fps()
 
         # enable fps settings when simulation scene opened
         self.fps_slider.setEnabled(True)
