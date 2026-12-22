@@ -1,9 +1,9 @@
 """Saving scenes as users' projects in the database, and opening them again into an engine Scene.
 
 A saved project is a row in SavedProjects, holding its name, the user it belongs to (userID, their username), its
-frame rate and when it was saved, and a row in Objects for each ball, block and cannon in it. Each user's project
-names are their own: saving under a name the user has already used replaces that project, and leaves other users'
-projects with the same name as they are.
+frame rate, its gravity and when it was saved, and a row in Objects for each ball, block and cannon in it. Each
+user's project names are their own: saving under a name the user has already used replaces that project, and leaves
+other users' projects with the same name as they are.
 
 The rows keep the format the app saved before it used the engine, so those projects open as they always have, and
 copies of the app from before the engine can open projects saved now. The engine works in SI units with y up from
@@ -30,10 +30,13 @@ the centre: an older cannon where it has always opened, pointing level, and one 
 Copies of the app from before the engine also open position_x as the centre, so they put cannons saved now in the
 right place; they ignore a cannon's angle.
 
+A project's gravity is in m/s^2, downwards positive, as the engine has it. A project saved before gravity was has none
+stored, and opens with the gravity the scene already has: Earth's, in a new scene.
+
 As before, these aren't saved:
  - a cannon's projectile: opening the project puts a new one, at rest, in each cannon
  - whether velocity and force vectors are shown: objects open with them as a new object has them
- - an object's angular velocity, the scene's gravity and the simulated time
+ - an object's angular velocity and the simulated time
 """
 from dataclasses import replace
 from datetime import datetime
@@ -54,10 +57,11 @@ MAX_FPS = 100
 _SAVED_KINDS = ("Ball", "Block")
 
 _FIND_PROJECT = "SELECT projectID FROM SavedProjects WHERE project_name = %s AND userID = %s LIMIT 1"
-_ADD_PROJECT = "INSERT INTO SavedProjects (project_name, userID, FPS, date_created) VALUES (%s, %s, %s, %s)"
-_UPDATE_PROJECT = "UPDATE SavedProjects SET FPS = %s, date_created = %s WHERE projectID = %s"
+_ADD_PROJECT = ("INSERT INTO SavedProjects (project_name, userID, FPS, gravity, date_created) "
+                "VALUES (%s, %s, %s, %s, %s)")
+_UPDATE_PROJECT = "UPDATE SavedProjects SET FPS = %s, gravity = %s, date_created = %s WHERE projectID = %s"
 _DELETE_OBJECTS = "DELETE FROM Objects WHERE projectID = %s"
-_FIND_FPS = "SELECT FPS FROM SavedProjects WHERE project_name = %s AND userID = %s LIMIT 1"
+_FIND_SETTINGS = "SELECT FPS, gravity FROM SavedProjects WHERE project_name = %s AND userID = %s LIMIT 1"
 _OBJECT_COLUMNS = ("object_name", "object_type", "position_x", "position_y", "velocity_x", "velocity_y",
                    "force_x", "force_y", "angle", "mass", "friction", "elasticity", "radius", "width", "height")
 _FIND_OBJECTS = (f"SELECT {', '.join('o.' + column for column in _OBJECT_COLUMNS)} "
@@ -84,14 +88,15 @@ class ProjectStore:
         """Save the scene, with its frame rate, as this user's project with this name, replacing any project of theirs
         with that name. It is one transaction: either all of it is saved or, on an error, none of it is, and the
         error is raised."""
-        rows = _rows_for(scene.snapshot())  # worked out before anything is written
+        snapshot = scene.snapshot()
+        rows = _rows_for(snapshot)  # worked out before anything is written
         try:
             project_id = self._find_project_id(username, project_name)
             if project_id is None:
-                self._cursor.execute(_ADD_PROJECT, (project_name, username, fps, datetime.now()))
+                self._cursor.execute(_ADD_PROJECT, (project_name, username, fps, snapshot.gravity, datetime.now()))
                 project_id = self._cursor.lastrowid
             else:
-                self._cursor.execute(_UPDATE_PROJECT, (fps, datetime.now(), project_id))
+                self._cursor.execute(_UPDATE_PROJECT, (fps, snapshot.gravity, datetime.now(), project_id))
             self._cursor.execute(_DELETE_OBJECTS, (project_id,))
             for row in rows:
                 row = {"projectID": project_id, **row}
@@ -107,21 +112,24 @@ class ProjectStore:
             raise
 
     def load_project(self, username, project_name, scene):
-        """Add this user's project with this name to the scene, and return the frame rate it was saved with, brought
-        within MIN_FPS to MAX_FPS, or None if it has none. A project that doesn't exist adds nothing and returns None.
+        """Add this user's project with this name to the scene, give the scene the gravity it was saved with, if it has
+        one, and return the frame rate it was saved with, brought within MIN_FPS to MAX_FPS, or None if it has none. A
+        project that doesn't exist changes nothing and returns None.
 
         Objects keep the names they were saved with, unless the scene already uses a name: see _add_to. Every row is
         read and checked before the scene changes, so a project that can't be opened leaves the scene as it was. A
         value that is missing or out of range raises ValueError."""
-        self._cursor.execute(_FIND_FPS, (project_name, username))
-        project = self._cursor.fetchone()
+        self._cursor.execute(_FIND_SETTINGS, (project_name, username))
+        fps, gravity = self._cursor.fetchone() or (None, None)
         self._cursor.execute(_FIND_OBJECTS, (project_name, username))
         saved = [_read(dict(zip(_OBJECT_COLUMNS, row))) for row in self._cursor.fetchall()]
         _add_to(scene, [item for item in saved if item is not None])
+        if gravity is not None:
+            scene.gravity = gravity
 
-        if project is None or project[0] is None:
+        if fps is None:
             return None
-        return min(max(int(project[0]), MIN_FPS), MAX_FPS)
+        return min(max(int(fps), MIN_FPS), MAX_FPS)
 
     def _find_project_id(self, username, project_name):
         self._cursor.execute(_FIND_PROJECT, (project_name, username))

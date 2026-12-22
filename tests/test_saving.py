@@ -20,7 +20,8 @@ CREATE TABLE SavedProjects(
     project_name TEXT NOT NULL,
     userID TEXT NOT NULL,
     FPS INT DEFAULT 60,
-    date_created TEXT);
+    date_created TEXT,
+    gravity REAL);
 CREATE TABLE Objects(
     objectID INTEGER PRIMARY KEY AUTOINCREMENT,
     object_name TEXT NOT NULL,
@@ -281,6 +282,22 @@ def test_velocities_and_forces_keep_their_units_at_a_restored_frame_rate(make_si
     assert loaded.FPS == 25
     assert restored.velocity == pytest.approx((3, 4), abs=0.01)     # m/s, up positive
     assert restored.applied_force == pytest.approx((10, 5), abs=0.01)     # newtons, up positive
+
+
+def test_the_properties_panel_shows_the_opened_projects_gravity(app, make_sim, database):
+    from SimulationTabs.scene_object_properties_tab import SceneObjectProperties
+
+    sim = make_sim()
+    sim.edit_gravitational_acceleration(1.6)
+    sim.save_as_project("Moon")
+    assert not sim.has_unsaved_changes
+
+    loaded = make_sim()
+    loaded.load_project("Moon")
+    assert loaded.get_current_gravitational_acceleration() == 1.6 and not loaded.has_unsaved_changes
+    panel = SceneObjectProperties(loaded)
+    assert panel.gravitational_acceleration_spinbox.value() == 1.6
+    panel.deleteLater()
 
 
 def save_with_fps(sim, database, name, fps):

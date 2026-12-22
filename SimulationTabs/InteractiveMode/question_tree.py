@@ -70,6 +70,13 @@ class QuestionTree:
         for child in node.children:
             self.traverse_tree(child)   # recursion
 
+    def all_questions(self):
+        """Each question's model, difficulty level and node, in the order they are in the tree."""
+        for model_node in self.root.children:
+            for difficulty_node in model_node.children:
+                for question_node in difficulty_node.children:
+                    yield model_node.data, difficulty_node.data, question_node
+
     def get_question(self, model, difficulty_level):
         return self.dfs_find_questions(self.root, model, difficulty_level)
 

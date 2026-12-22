@@ -5,6 +5,7 @@ from PyQt5.QtWidgets import QApplication, QStackedWidget, QMessageBox
 import mysql.connector
 
 import database
+import questions
 from Pages.login_page import LoginPage
 from Pages.simulator_page import SimulatorPage
 
@@ -72,6 +73,7 @@ def main():
     use_light_colours(app)
     if not database_available():
         sys.exit(1)
+    questions.add_missing_to_database(questions.load_questions())
 
     stack = MainWindow()
 

@@ -30,7 +30,7 @@ class SchemaCursor:
         return self._row
 
     def alterations(self):
-        return [q for q in self.queries if q.startswith("ALTER")]
+        return [q for q in self.queries if q.startswith("ALTER TABLE CREDENTIALS")]
 
 
 class SchemaConnection:

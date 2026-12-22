@@ -10,7 +10,7 @@ the scene's bottom-left corner. It imports only the standard library and pymunk.
     scene.restore(SceneSnapshot.from_dict(saved))
 """
 from .descriptions import OBJECT_KINDS, CannonDescription, ObjectDescription, SceneSnapshot
-from .objects import (BLOCK_CORNER_RADIUS, PROJECTILE_ELASTICITY, PROJECTILE_FRICTION, PROJECTILE_MASS,
+from .objects import (PROJECTILE_ELASTICITY, PROJECTILE_FRICTION, PROJECTILE_MASS,
                       PROJECTILE_RADIUS, Ball, Block, Boundary, Cannon, MovableObject, Projectile, SceneObject)
 from .scene import (BOUNDARY_ELASTICITY, BOUNDARY_FRICTION, BOUNDARY_THICKNESS, COLLISION_SLOP, GROUND_HEIGHT,
                     PLANET_GRAVITY, Scene)
@@ -19,7 +19,7 @@ from .values import resolve_vector
 __all__ = [
     "Scene", "PLANET_GRAVITY", "GROUND_HEIGHT", "BOUNDARY_THICKNESS", "BOUNDARY_ELASTICITY", "BOUNDARY_FRICTION",
     "COLLISION_SLOP",
-    "SceneObject", "MovableObject", "Ball", "Block", "Projectile", "Boundary", "Cannon", "BLOCK_CORNER_RADIUS",
+    "SceneObject", "MovableObject", "Ball", "Block", "Projectile", "Boundary", "Cannon",
     "PROJECTILE_RADIUS", "PROJECTILE_MASS", "PROJECTILE_ELASTICITY", "PROJECTILE_FRICTION",
     "ObjectDescription", "CannonDescription", "SceneSnapshot", "OBJECT_KINDS",
     "resolve_vector",

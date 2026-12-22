@@ -65,7 +65,6 @@ class Scene:
         #    second) and collision_persistence (3 steps) have no length in them.
         #  - idle_speed_threshold is a speed, but at its default of 0 pymunk works it out from gravity, which is in
         #    metres now too. It only matters for sleeping, which stays off (sleep_time_threshold is infinite).
-        #  - The one other distance, the rounded corners of a block, is set in metres where blocks are made.
 
         self._time = 0.0
         self._objects = []      # movable objects, in the order they were added

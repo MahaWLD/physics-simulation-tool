@@ -19,7 +19,7 @@ CREATE TABLE Questions(questionID INTEGER PRIMARY KEY AUTOINCREMENT, model TEXT,
                        correct_answer TEXT);
 CREATE TABLE ProgressTracker(questionID INT, userID TEXT, answer TEXT, result BOOLEAN, PRIMARY KEY (userID, questionID));
 """
-USERS_OF_THE_DATABASE = ["simulation", "Pages.add_user_window", "Pages.main_menu", "Pages.saved_projects_page",
+USERS_OF_THE_DATABASE = ["questions", "simulation", "Pages.add_user_window", "Pages.main_menu", "Pages.saved_projects_page",
                          "Pages.settings", "SimulationTabs.InteractiveMode.interactive_mode_tab"]
 
 
@@ -67,10 +67,10 @@ def place(page, position):
     run_frames(page)
 
 
-def test_a_new_user_can_do_everything_in_one_window(window, tmp_path, monkeypatch):
+def create_account(window):
+    """Create an account, which signs in. Returns the menu it goes to."""
     from Pages.add_user_window import AddUser
 
-    # create an account, which signs in
     click(window.currentWidget().sign_in_button)
     sign_up = shown(AddUser)
     sign_up.tabWidget.setCurrentWidget(sign_up.SignupTab)
@@ -78,8 +78,32 @@ def test_a_new_user_can_do_everything_in_one_window(window, tmp_path, monkeypatc
     sign_up.password_entry_2.setText("a long password")
     sign_up.confirm_password_entry.setText("a long password")
     click(sign_up.register_button)
-    menu = window.currentWidget()
     assert window.currentIndex() == 1
+    return window.currentWidget()
+
+
+def test_a_new_students_answers_count_in_their_statistics_with_a_new_database(window):
+    import questions
+
+    questions.add_missing_to_database(questions.load_questions())   # as main.py does when the app starts
+    total = len(list(questions.load_questions().all_questions()))
+    menu = create_account(window)
+    click(menu.new_project_button)
+    page = window.currentWidget()
+    click(page.interactive_mode_button)
+    panel = page.side_panel.panel
+    panel.answer_text_edit.setText("false")
+    click(panel.submit_button)
+    assert (panel.result_label.text(), panel.message_label.text()) == ("Correct!", "")
+
+    click(page.settings_button)
+    settings = page.side_panel.panel
+    assert settings.questions_answered_label.text() == f"Questions answered: 1/{total}"
+    assert settings.correct_answers_label.text() == "Correct answers: 1"
+
+
+def test_a_new_user_can_do_everything_in_one_window(window, tmp_path, monkeypatch):
+    menu = create_account(window)
 
     # add a ball and a block
     click(menu.new_project_button)

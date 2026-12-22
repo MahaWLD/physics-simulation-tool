@@ -4,7 +4,7 @@ import math
 import pymunk
 import pytest
 
-from engine import (BLOCK_CORNER_RADIUS, GROUND_HEIGHT, PLANET_GRAVITY, Ball, Block, Cannon, Projectile, Scene,
+from engine import (GROUND_HEIGHT, PLANET_GRAVITY, Ball, Block, Cannon, Projectile, Scene,
                     resolve_vector)
 
 DT = 1 / 60
@@ -130,9 +130,41 @@ def test_add_block(scene):
     assert isinstance(block, Block) and block.kind == "Block"
     assert (block.width, block.height, block.mass) == (2, 0.5, 3)
     bb = block.shape.cache_bb()
-    # the rounded corners are added outside the width and height given
-    assert bb.right - bb.left == pytest.approx(2 + 2 * BLOCK_CORNER_RADIUS)
-    assert bb.top - bb.bottom == pytest.approx(0.5 + 2 * BLOCK_CORNER_RADIUS)
+    assert (bb.right - bb.left, bb.top - bb.bottom) == pytest.approx((2, 0.5))    # just the size it was given
+
+
+def run_as_the_app_does(scene, seconds):
+    for _ in range(round(seconds * 600)):
+        scene.step(1 / 600)
+
+
+@pytest.mark.parametrize("size", [0.1, 1, 3])
+def test_a_block_rests_on_the_ground_not_above_it(scene, size):
+    block = add_block(scene, position=(8, GROUND_HEIGHT + size), width=size, height=size, elasticity=0)
+    run_as_the_app_does(scene, 3)
+    assert block.position[1] - GROUND_HEIGHT == pytest.approx(size / 2, abs=0.003)
+
+
+@pytest.mark.parametrize("size", [0.1, 1])
+def test_blocks_put_on_top_of_each_other_make_a_stack(scene, size):
+    blocks = [add_block(scene, position=(8, GROUND_HEIGHT + size * (n + 0.5)), width=size, height=size, elasticity=0)
+              for n in range(6)]
+    run_as_the_app_does(scene, 4)
+    for n, block in enumerate(blocks):
+        assert block.position == pytest.approx((8, GROUND_HEIGHT + size * (n + 0.5)), abs=0.01)
+
+
+@pytest.mark.parametrize("size", [0.1, 1])
+@pytest.mark.parametrize("push, topples", [(0.9, False), (1.1, True)])
+def test_a_block_topples_when_pushed_as_hard_as_it_should_take(scene, size, push, topples):
+    # pushed level at its centre and too rough to slide, a square block topples once the push is more than its weight
+    scene.boundaries[0].shape.friction = 5
+    block = add_block(scene, position=(8, GROUND_HEIGHT + size / 2), width=size, height=size, mass=2, elasticity=0,
+                      friction=5)
+    run_as_the_app_does(scene, 0.3)
+    scene.apply_force(block, (push * 2 * scene.gravity, 0))
+    run_as_the_app_does(scene, 0.7)
+    assert (abs(block.angle) > 0.1) is topples
 
 
 @pytest.mark.parametrize("bad", [dict(mass=0), dict(mass=-1), dict(radius=0), dict(elasticity=-0.1),

@@ -57,13 +57,27 @@ def test_running_pausing_and_looking_around_change_nothing(page, sim):
     lambda sim, ball: sim.undo_action(),
     lambda sim, ball: sim.add_cannon(800),
     lambda sim, ball: sim.change_fps(30),
-], ids=["delete", "force", "undo", "cannon", "frame rate"])
+    lambda sim, ball: sim.edit_gravitational_acceleration(1.6),
+], ids=["delete", "force", "undo", "cannon", "frame rate", "gravity"])
 def test_changes_a_project_saves_are_unsaved_changes(sim, change):
     ball = add_ball(sim)
     assert sim.has_unsaved_changes
     sim.has_unsaved_changes = False     # as saving does
     change(sim, ball)
     assert sim.has_unsaved_changes
+
+
+def test_choosing_the_gravity_already_in_use_changes_nothing(sim):
+    sim.edit_gravitational_acceleration(sim.get_current_gravitational_acceleration())
+    assert not sim.has_unsaved_changes
+
+
+def test_restarting_to_a_gravity_that_isnt_the_one_saved_is_a_change(sim):
+    sim.save_restart_point()    # as pressing play does, with Earth's gravity
+    sim.edit_gravitational_acceleration(1.6)
+    sim.has_unsaved_changes = False     # as saving does
+    sim.restart()
+    assert sim.get_current_gravitational_acceleration() == 9.8 and sim.has_unsaved_changes
 
 
 def test_aiming_and_firing_a_cannon_are_changes(sim):

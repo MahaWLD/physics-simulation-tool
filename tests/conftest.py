@@ -3,6 +3,7 @@
 pygame runs with a dummy display, and any attempt to reach MySQL fails the test,
 so the suite runs on any machine without the database.
 """
+import gc
 import os
 import sys
 from pathlib import Path
@@ -57,6 +58,18 @@ def qt_app():
     from PyQt5.QtWidgets import QApplication
 
     return QApplication.instance() or QApplication([])
+
+
+@pytest.fixture
+def no_memory_clean_up():
+    """Hold off Python's automatic memory clean-up until the test is over, for tests that change the whole app's colours.
+
+    Qt then goes round every widget there is, including any that earlier tests have finished with. If the clean-up
+    deletes one of those on the way round, Qt visits it anyway, which stops Python. The app itself is safe: it sets its
+    colours once, before it makes any widgets."""
+    gc.disable()
+    yield
+    gc.enable()
 
 
 @pytest.fixture

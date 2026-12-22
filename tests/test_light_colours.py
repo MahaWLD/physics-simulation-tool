@@ -11,7 +11,7 @@ from theme import DARK, LIGHT, style_sheet
 
 
 @pytest.fixture
-def app():
+def app(no_memory_clean_up):
     app = QApplication.instance() or QApplication([])
     style, palette, style_sheet = app.style().objectName(), QPalette(app.palette()), app.styleSheet()
     yield app

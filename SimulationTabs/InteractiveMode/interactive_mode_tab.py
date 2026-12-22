@@ -1,9 +1,9 @@
 import mysql.connector
 from PyQt5 import QtCore, QtWidgets
 
-from SimulationTabs.InteractiveMode.question_tree import QuestionTree
 from SimulationTabs.panel import Panel
 from database import cursor, db
+from questions import load_questions
 from theme import set_role
 
 
@@ -19,39 +19,9 @@ class InteractiveMode(Panel):
         self.question_node = None   # the question showing, or None
         self.current_index = 0      # its place among the unanswered questions
 
-        self.preset_questions_data = {
-            "Projectile": {
-                "Easy": {"True or false? The motion of the projectile is dependent on the mass of it.": "false",
-                         "True or false? The distance the projectile travels is dependent on the angle of projection.":
-                             "true"},
-                "Intermediate": {
-                    "If the projectile is launched with a velocity of 50 m/s, with an angle of 30° to the positive "
-                    "horizontal, what would the vertical velocity component be in m/s?": 25,
-                    "If the projectile is launched with a velocity of 15 m/s, with an angle of 60° to the positive "
-                    "horizontal, what would the horizontal velocity component be in m/s?": 7.5},
-                "Difficult": {
-                    "The projectile is launched with a velocity of 15 m/s with an angle of 80° to the positive "
-                    "horizontal, what is the maximum height it reaches in m to 2 d.p.?": 11.12,
-                    "The projectile is launched with a velocity of 10 m/s with an angle of 60° to the positive "
-                    "horizontal, what is its range of flight in m to 2 d.p.?": 8.83
-                }
-            }
-        }
-
-        self.question_tree = self.__load_questions()
-
-        # self.__insert_preset_questions()  # run once to insert preset questions into the database
+        self.question_tree = load_questions()
         self.__initUI()
         self.__display_question(self.current_model, self.current_difficulty)
-
-    def __load_questions(self):
-        try:
-            tree = QuestionTree.load_tree("question_tree.bin")
-        except Exception:   # missing or damaged: unpickling a damaged file can raise almost any error
-            tree = QuestionTree()
-        if tree.root is None:
-            tree.build_question_tree(self.preset_questions_data)
-        return tree
 
     def __initUI(self):
         model_label = QtWidgets.QLabel("Model")
@@ -136,22 +106,6 @@ class InteractiveMode(Panel):
         self.current_index = 0
         self.__display_question(self.current_model, self.current_difficulty)
 
-    def __insert_preset_questions(self):
-        for model, difficulty_levels in self.preset_questions_data.items():
-            for difficulty, questions in difficulty_levels.items():
-                for question, answer in questions.items():
-                    self.__insert_questions(model, difficulty, question, answer)
-
-    @staticmethod
-    def __insert_questions(model, difficulty, question, correct_answer):
-        insert_question_query = '''
-            INSERT INTO Questions(model, difficulty_level, question, correct_answer)
-            VALUES (%s, %s, %s, %s)'''
-
-        cursor.execute(insert_question_query, (model, difficulty, question, correct_answer))
-
-        db.commit()
-
     def __display_question(self, model, difficulty):
         # show the unanswered question at current_index, or say why there isn't one
         self.answer_text_edit.clear()
@@ -205,7 +159,8 @@ class InteractiveMode(Panel):
         cursor.execute(query, (self.question_node.data,))
         record = cursor.fetchone()
         if record is None:
-            return "This question isn't in the database, so your answer wasn't recorded."
+            return ("This question isn't in the database, so your answer wasn't recorded. Start the app again to "
+                    "add it.")
         question_id = record[0]
 
         # check if primary key exists

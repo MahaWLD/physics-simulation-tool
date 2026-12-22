@@ -156,6 +156,46 @@ def test_a_frame_draws_the_space_once(scene, transform, surface, monkeypatch):
     assert len(drawn) == 5
 
 
+def colours_across(surface, x, top, bottom):
+    """The colour of each pixel down a column of the surface."""
+    return [tuple(surface.get_at((x, y)))[:3] for y in range(top, bottom)]
+
+
+@pytest.mark.parametrize("width, height, pixels", [(2, 1, 50), (0.1, 0.1, 5), (1, 0.1, 5)])
+def test_a_block_is_drawn_the_size_it_is_with_its_outline_inside(scene, transform, surface, width, height, pixels):
+    block = scene.add_block(position=(8, 12), width=width, height=height, mass=1, elasticity=0.5, friction=0.5)
+    block.show_velocity_vectors = False
+    surface.fill((255, 255, 255))
+    SceneDrawer(transform).draw(surface, scene)
+    x, y = (round(value) for value in transform.world_to_screen((8, 12)))
+    column = colours_across(surface, x, y - 100, y + 100)
+    drawn = [colour for colour in column if colour != (255, 255, 255)]
+    assert len(drawn) == pytest.approx(pixels, abs=1)
+    assert drawn[0] == drawn[-1] != drawn[len(drawn) // 2]     # an outline round a different colour
+
+
+@pytest.mark.parametrize("angle", [0, 0.3, 1.2, 2.5])
+@pytest.mark.parametrize("x", [8, 8.004, 8.013])
+def test_the_outline_covers_the_edge_of_the_block_all_the_way_round(scene, transform, surface, x, angle):
+    add(scene, kind="Block", position=(x, 12.007), angle=angle, show_velocity=False)
+    background = (255, 255, 255)
+    surface.fill(background)
+    SceneDrawer(transform).draw(surface, scene)
+    left, top = (round(value) - 60 for value in transform.world_to_screen((x, 12.007)))
+    pixels = {(across, down): tuple(surface.get_at((across, down)))[:3]
+              for across in range(left, left + 120) for down in range(top, top + 120)}
+    fill = pixels[left + 60, top + 60]
+    edge = {pixels.get((across + 1, down)) for (across, down), colour in pixels.items() if colour == background}
+    edge |= {pixels.get((across - 1, down)) for (across, down), colour in pixels.items() if colour == background}
+    assert fill not in edge
+
+
+def test_the_ground_and_walls_have_no_outline(scene, transform, surface):
+    surface.fill((255, 255, 255))
+    SceneDrawer(transform).draw(surface, scene)
+    assert len(set(colours_across(surface, 400, 660, 890))) == 1
+
+
 def test_fonts_are_made_once_when_the_drawer_is_made(scene, transform, surface, monkeypatch):
     made = []
     real_sysfont, real_font = pygame.font.SysFont, pygame.font.Font

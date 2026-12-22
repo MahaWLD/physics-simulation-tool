@@ -1,8 +1,8 @@
 """The things a scene holds, in SI units: metres, kilograms, seconds and radians, with x to the right and y up.
 
 SceneObject is the abstract base class of everything with a physics shape. Each kind of object creates its own
-shape, which demonstrates polymorphism: a Ball is a circle, a Block a box with rounded corners and a Boundary a
-plain box. A Cannon has no physics shape, so it is not a SceneObject.
+shape, which demonstrates polymorphism: a Ball is a circle, and a Block and a Boundary are boxes. A Cannon has no
+physics shape, so it is not a SceneObject.
 
 Objects are made and changed through a Scene, which owns the pymunk space they are added to. Their properties
 here are for reading: position, velocity and the rest come back as plain floats and (x, y) tuples.
@@ -13,10 +13,6 @@ from abc import ABC, abstractmethod
 import pymunk
 
 from .values import as_non_negative, as_number, as_positive, as_vector
-
-# A block's corners are rounded with this radius. The rounding is added outside the width and height given, as
-# it always has been, so a block collides as if it were this much bigger on every side: a 1 m block as 1.08 m.
-BLOCK_CORNER_RADIUS = 0.04
 
 # the ball each cannon fires
 PROJECTILE_RADIUS = 0.7
@@ -222,7 +218,7 @@ class Projectile(Ball):
 
 
 class Block(MovableObject):
-    """A block: a box of the given width and height, with rounded corners (see BLOCK_CORNER_RADIUS)."""
+    """A block: a box of exactly the given width and height."""
 
     kind = "Block"
 
@@ -232,7 +228,9 @@ class Block(MovableObject):
         super().__init__(name, mass, elasticity, friction)
 
     def create_shape(self, body):
-        return pymunk.Poly.create_box(body, (self._width, self._height), radius=BLOCK_CORNER_RADIUS)
+        # Its corners are sharp. pymunk can round them, but a rounded block would stand on a narrower base than its
+        # width, and a 0.1 m one would topple at half the push that it should take.
+        return pymunk.Poly.create_box(body, (self._width, self._height))
 
     @property
     def width(self):
@@ -252,12 +250,11 @@ class Block(MovableObject):
 
     @property
     def bottom_offset(self):
-        # half the height given, not counting the rounded corners, as the app has always measured it
         return self._height / 2
 
     @property
     def reach(self):
-        return math.hypot(self._width, self._height) / 2 + BLOCK_CORNER_RADIUS
+        return math.hypot(self._width, self._height) / 2
 
 
 class Cannon:

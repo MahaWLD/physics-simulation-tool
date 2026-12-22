@@ -162,6 +162,8 @@ class Simulation:
 
     def edit_gravitational_acceleration(self, acceleration):
         """Set the scene's gravitational acceleration, in m/s² downwards."""
+        if acceleration != self.scene.gravity:
+            self.has_unsaved_changes = True     # it is saved with the project
         self.scene.gravity = acceleration
 
     def get_current_gravitational_acceleration(self):
@@ -225,6 +227,8 @@ class Simulation:
         they were moving, its cannons, its gravity and the simulated time. Objects still in the scene are updated
         in place. Until play has been pressed nothing has run, so there is nothing to go back to."""
         if self.__restart_point is not None:
+            if self.__restart_point.gravity != self.scene.gravity:
+                self.has_unsaved_changes = True     # the project may have been saved with the gravity it had until now
             self.scene.restore(self.__restart_point)
             self.__time_owed = 0.0
 
@@ -290,15 +294,16 @@ class Simulation:
         return self.__project_store().project_exists(self.username, project_name)
 
     def save_as_project(self, project_name):
-        """Save the scene and its frame rate for this user, replacing any project of theirs with the same name (the
-        save window asks first). It all saves or none of it does; an error is raised for the window to show."""
+        """Save the scene, its gravity and its frame rate for this user, replacing any project of theirs with the
+        same name (the save window asks first). It all saves or none of it does; an error is raised for the window to
+        show."""
         self.__project_store().save_project(self.username, project_name, self.scene, self.FPS)
         self.project_name = project_name
         self.has_unsaved_changes = False
 
     def load_project(self, project_name):
-        """Add this user's saved project to the scene and restore the frame rate it was saved with. An error is
-        raised for the saved projects page to show."""
+        """Add this user's saved project to the scene and restore the gravity and frame rate it was saved with. An
+        error is raised for the saved projects page to show."""
         fps = self.__project_store().load_project(self.username, project_name, self.scene)
         if fps is not None:     # otherwise it keeps the default
             self.change_fps(fps)

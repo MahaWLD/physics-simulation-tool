@@ -11,7 +11,7 @@ SceneDrawer draws a whole frame in one call, and draws the physics space once in
     x, y = drawer.transform.screen_to_world(event.pos)          # where a click was, in metres
 
 It draws what the simulator has always drawn, and it looks the same: pymunk's own drawing of the boundaries and
-objects, the cannon image (without the gaps it used to have when turned), and each object's velocity and force arrows
+objects, an outline inside each block's edges, the cannon image (without the gaps it used to have when turned), and each object's velocity and force arrows
 with their labels.
 """
 import math
@@ -22,7 +22,7 @@ import pygame
 import pymunk
 import pymunk.pygame_util
 
-from engine import Cannon
+from engine import Block, Cannon
 
 # The app's scale: 50 pixels to the metre, so its 32 m by 18 m scene fills a 1600 by 900 pixel window.
 PIXELS_PER_METRE = 50
@@ -59,6 +59,8 @@ LABEL_PADDING = (5, 2)  # space around the text inside a label's background, in 
 LABEL_GAP = 4  # space between a label and the arrow tip, the object or another label, in pixels
 LABEL_BACKGROUND = (255, 255, 255, 215)  # white and slightly see-through, so labels read well on the grid
 LABEL_CORNER_RADIUS = 6
+
+BLOCK_OUTLINE_WIDTH = 2     # pixels
 
 # pymunk marks each point where two shapes touch with a short line along the collision normal, reaching this many
 # pixels past the contact on each side.
@@ -237,8 +239,7 @@ class _ScreenDrawOptions(pymunk.pygame_util.DrawOptions):
     """pymunk's pygame drawing of a space in metres, drawn in pixels through a ScreenTransform.
 
     pymunk moves and scales each shape with the transform before drawing it. What the y flip changes besides is put
-    right here, so that shapes look exactly as they did when the simulation ran in pixels with y down: a circle's
-    angle and the order of a polygon's corners. The marks at contact points are drawn by SceneDrawer instead."""
+    right here: a circle's angle. The marks at contact points and the blocks' outlines are drawn by SceneDrawer."""
 
     def __init__(self, transform):
         super().__init__(None)  # the surface is set before each frame is drawn
@@ -250,12 +251,6 @@ class _ScreenDrawOptions(pymunk.pygame_util.DrawOptions):
         # pymunk passes a circle's angle on as it is in the world, anticlockwise positive, so the line showing how
         # far a ball has turned would turn the wrong way on screen
         super().draw_circle(pos, self._screen_transform.angle_to_screen(angle), radius, outline_color, fill_color)
-
-    def draw_polygon(self, verts, radius, outline_color, fill_color):
-        # A block's outline is drawn as a thick line along each side, from one corner to the next, and pygame can
-        # draw a thick line a pixel differently in one direction than in the other. Flipping y reverses the order
-        # of the corners, so they are put back in the order they had on a y-down screen.
-        super().draw_polygon(list(reversed(verts)), radius, outline_color, fill_color)
 
 
 class SceneDrawer:
@@ -292,6 +287,7 @@ class SceneDrawer:
         """Draw the boundaries and objects, as pymunk draws them, then the cannons. The space is drawn once."""
         self._draw_options.surface = surface
         scene.space.debug_draw(self._draw_options)
+        self._draw_block_outlines(surface, scene)
         self._draw_contact_marks(scene)
 
         cannons = [model for model in scene.models if isinstance(model, Cannon)]
@@ -304,6 +300,29 @@ class SceneDrawer:
         drawn with the forces uses the scene's gravity."""
         for obj in scene.objects:
             self._draw_object_vectors(surface, obj, scene.gravity)
+
+    # ---- Block outlines ----------------------------------------------------------------------------------------
+
+    def _draw_block_outlines(self, surface, scene):
+        """Draw an outline just inside the edges of each block, so that blocks touching each other can be told apart
+        and each is drawn the size it is. It is thinner on a small block, to leave some of its middle showing."""
+        colour = self._draw_options.shape_outline_color.as_int()
+        for block in scene.objects:
+            if not isinstance(block, Block):
+                continue
+            thickness = min(BLOCK_OUTLINE_WIDTH / self._transform.length_to_screen(1), block.width / 4, block.height / 4)
+            outer, inner = (self._corners_on_screen(block, inset) for inset in (0, thickness))
+            for side in range(4):
+                end = (side + 1) % 4
+                pygame.draw.polygon(surface, colour, (outer[side], outer[end], inner[end], inner[side]))
+
+    def _corners_on_screen(self, block, inset):
+        """The corners of the block in order, each moved in by inset metres from both of its sides. They are whole
+        pixels, rounded as pymunk rounds the corners of the block it draws, so that the two line up."""
+        x, y = block.width / 2 - inset, block.height / 2 - inset
+        corners = [self._transform.world_to_screen(block.body.local_to_world(corner))
+                   for corner in ((-x, -y), (x, -y), (x, y), (-x, y))]
+        return [(round(across), round(down)) for across, down in corners]
 
     # ---- Contact marks -----------------------------------------------------------------------------------------
 
@@ -458,7 +477,7 @@ class SceneDrawer:
         else:  # a block: its corners
             world_points = [body.local_to_world(vertex) for vertex in shape.get_vertices()]
         points = [self._transform.world_to_screen(point) for point in world_points]
-        border = self._transform.length_to_screen(shape.radius)  # a ball's radius, or a block's rounded border
+        border = self._transform.length_to_screen(shape.radius)  # a ball's radius; a block has none
         left = math.floor(min(x for x, _ in points) - border)
         top = math.floor(min(y for _, y in points) - border)
         right = math.ceil(max(x for x, _ in points) + border)

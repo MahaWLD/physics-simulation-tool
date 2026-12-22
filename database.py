@@ -15,7 +15,7 @@ set-up described in the README:
 
 The database itself must already exist. The tables are created on first
 connection if they are missing, and older tables are brought up to date (see
-_widen_password_column and _widen_mass_column).
+_widen_password_column, _widen_mass_column and _add_gravity_column).
 
 Existing code keeps using `from database import cursor, db`: both names stand in
 for the real connection and cursor, and connect when first used.
@@ -33,6 +33,8 @@ PASSWORD_COLUMN_LENGTH = 255    # room for the salted hashes made by passwords.p
 # whole-number digits the column had when it held 2 decimal places, so every mass saved before still fits.
 MASS_DECIMAL_PLACES = 3
 MASS_COLUMN_TYPE = f"DECIMAL(11, {MASS_DECIMAL_PLACES})"
+
+GRAVITY_COLUMN_TYPE = "DECIMAL(10, 2)"  # the simulator sets gravity to 2 decimal places
 
 
 def connection_settings():
@@ -57,6 +59,7 @@ def get_connection():
         _create_tables(cursor)
         _widen_password_column(cursor)
         _widen_mass_column(cursor)
+        _add_gravity_column(cursor)
         connection.commit()
         _connection, _cursor = connection, cursor  # only kept once set-up has succeeded
     return _connection
@@ -75,13 +78,14 @@ def _create_tables(cursor):
                    account_type CHAR(1) NOT NULL)''')
     # password holds a salted hash from passwords.py, never the password itself
 
-    cursor.execute('''CREATE TABLE IF NOT EXISTS SavedProjects(
+    cursor.execute(f'''CREATE TABLE IF NOT EXISTS SavedProjects(
                     projectID int PRIMARY KEY NOT NULL AUTO_INCREMENT,
                     project_name VARCHAR(50) NOT NULL,
                     userID VARCHAR(50) NOT NULL,
                     FOREIGN KEY(userID) REFERENCES Credentials(username),
                     FPS INT DEFAULT 60,
-                    date_created DATETIME)''')
+                    date_created DATETIME,
+                    gravity {GRAVITY_COLUMN_TYPE})''')
 
     cursor.execute(f'''CREATE TABLE IF NOT EXISTS Objects(
                     objectID INT AUTO_INCREMENT PRIMARY KEY,
@@ -141,6 +145,19 @@ def _widen_mass_column(cursor):
     row = cursor.fetchone()
     if row is not None and row[0] is not None and int(row[0]) < MASS_DECIMAL_PLACES:
         cursor.execute(f"ALTER TABLE Objects MODIFY mass {MASS_COLUMN_TYPE}")
+
+
+def _add_gravity_column(cursor):
+    """Give a SavedProjects table made before projects were saved with their gravity a column for it.
+
+    It is empty (NULL) for the projects already there, which open with Earth's gravity as they always have. The column
+    is only added when it's missing, so this is safe on every start.
+    """
+    cursor.execute("SELECT COLUMN_NAME FROM INFORMATION_SCHEMA.COLUMNS "
+                   "WHERE TABLE_SCHEMA = DATABASE() AND LOWER(TABLE_NAME) = 'savedprojects' "
+                   "AND COLUMN_NAME = 'gravity'")
+    if cursor.fetchone() is None:
+        cursor.execute(f"ALTER TABLE SavedProjects ADD COLUMN gravity {GRAVITY_COLUMN_TYPE}")
 
 
 class _ConnectOnFirstUse:

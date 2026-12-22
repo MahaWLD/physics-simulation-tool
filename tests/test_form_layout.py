@@ -19,7 +19,7 @@ FORMS = ["add", "ball", "block", "force", "cannon"]
 
 
 @pytest.fixture
-def show_form(sim):
+def show_form(no_memory_clean_up, sim):
     """Return a function that shows a form in the side column."""
     from main import use_light_colours
     from SimulationTabs.object_tab import AddObjectWindow, ObjectTab

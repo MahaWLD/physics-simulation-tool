@@ -15,7 +15,7 @@ from types import SimpleNamespace
 import mysql.connector
 import pytest
 
-from engine import GROUND_HEIGHT, PROJECTILE_RADIUS, ObjectDescription, Scene
+from engine import GROUND_HEIGHT, PLANET_GRAVITY, PROJECTILE_RADIUS, ObjectDescription, Scene
 from helpers import PIXELS_PER_METRE as PPM
 from helpers import ball_data, block_data
 from projects import MAX_FPS, MIN_FPS, ProjectStore
@@ -31,7 +31,8 @@ CREATE TABLE SavedProjects(
     project_name TEXT NOT NULL,
     userID TEXT NOT NULL,
     FPS INT DEFAULT 60,
-    date_created TEXT);
+    date_created TEXT,
+    gravity REAL);
 CREATE TABLE Objects(
     objectID INTEGER PRIMARY KEY AUTOINCREMENT,
     object_name TEXT NOT NULL,
@@ -263,7 +264,7 @@ def test_rows_as_mysql_gives_them_open_in_the_engines_units(database):
             self.query = query
 
         def fetchone(self):
-            return (30,)
+            return (30, Decimal("1.60"))
 
         def fetchall(self):
             return [("Ball 7", "Ball", 300, 400, Decimal("3.00"), Decimal("4.00"), Decimal("10.00"), Decimal("-5.00"),
@@ -273,6 +274,7 @@ def test_rows_as_mysql_gives_them_open_in_the_engines_units(database):
     scene = Scene(32, 18)
     assert ProjectStore(MySQLCursor(), database.connection).load_project(USER, "Lab 1", scene) == 30
 
+    assert scene.gravity == 1.6 and type(scene.gravity) is float
     (ball,) = saved_objects(scene)
     assert ball == ObjectDescription(kind="Ball", name="Ball 7", position=(6.0, 10.0), velocity=(3.0, 4.0),
                                      applied_force=(10.0, -5.0), angle=-0.3, mass=2.5, friction=0.25,
@@ -485,6 +487,46 @@ def test_frame_rate_outside_the_slider_is_brought_within_it(database, stored, op
     database.store.save_project(USER, "Lab 1", Scene(32, 18), 60)
     database.cursor.execute("UPDATE SavedProjects SET FPS = %s", (stored,))     # as editing the database would
     assert database.store.load_project(USER, "Lab 1", Scene(32, 18)) == opened
+
+
+# ---- Gravity -------------------------------------------------------------------------------------------------------
+
+@pytest.mark.parametrize("gravity", [1.6, 3.7, 9.8, 23.1, 0, 9.81])
+def test_gravity_is_saved_and_opened(database, gravity):
+    scene = make_scene()
+    scene.gravity = gravity
+    database.store.save_project(USER, "Lab 1", scene, 60)
+    opened = Scene(32, 18)
+    database.store.load_project(USER, "Lab 1", opened)
+    assert opened.gravity == gravity
+
+
+def test_saving_again_replaces_the_gravity(database):
+    scene = Scene(32, 18)
+    for gravity in (1.6, 3.7):
+        scene.gravity = gravity
+        database.store.save_project(USER, "Lab 1", scene, 60)
+    opened = Scene(32, 18)
+    database.store.load_project(USER, "Lab 1", opened)
+    assert opened.gravity == 3.7
+
+
+def test_a_project_saved_before_gravity_was_opens_with_earths(database):
+    add_row(database, "Lab 1", **ball_row("Ball 1"))    # its project has no gravity
+    opened = Scene(32, 18)
+    database.store.load_project(USER, "Lab 1", opened)
+    assert len(opened.objects) == 1 and opened.gravity == PLANET_GRAVITY["Earth"]
+
+
+def test_a_project_that_cant_be_opened_leaves_the_gravity_as_it_was(database):
+    scene = make_scene()
+    scene.gravity = 1.6
+    database.store.save_project(USER, "Lab 1", scene, 60)
+    database.cursor.execute("UPDATE Objects SET mass = 0 WHERE object_type = 'Ball'")
+    opened = Scene(32, 18)
+    with pytest.raises(ValueError):
+        database.store.load_project(USER, "Lab 1", opened)
+    assert opened.gravity == PLANET_GRAVITY["Earth"]
 
 
 def test_opening_a_project_that_doesnt_exist_adds_nothing(database):
