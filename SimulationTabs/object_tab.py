@@ -157,7 +157,7 @@ class AddObjectWindow(QWidget):
 
         # The boxes are made in reading order, so Tab moves through them in that order.
         # Their limits suit the scene, which is 32 m wide and 18 m high (1600 x 900 pixels at 50 pixels per metre),
-        # with 13 m of space above the ground. Sizes are in metres; the simulation converts them to pixels.
+        # with 13 m of space above the ground. Sizes are in metres, as the simulation uses them.
         left_label, left_box, right_label, right_box = 30, 140, 280, 380  # x positions of the two columns
 
         self.mass_label = self.__label(self, "Mass (kg):", QtCore.QRect(left_label, 98, 105, 30), 14)

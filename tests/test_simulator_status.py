@@ -34,8 +34,12 @@ def page(sim, app, monkeypatch):
 
 
 def add_ball(sim):
-    sim.add_object(ball_data(), resolved=True)
-    return sim.objects[-1]
+    return sim.add_object(ball_data(), resolved=True)
+
+
+def names(sim):
+    # redoing an add makes a new object with the same name, so the scene is checked by name
+    return [obj.name for obj in sim.objects]
 
 
 def click(button):
@@ -76,11 +80,11 @@ def test_undo_and_redo_buttons_say_what_they_did(page, sim):
 
     click(page.undo_button)
     assert message(page) == f"Undid: add {ball.name}"
-    assert ball not in sim.objects
+    assert ball.name not in names(sim)
 
     click(page.redo_button)
     assert message(page) == f"Redid: add {ball.name}"
-    assert ball in sim.objects
+    assert ball.name in names(sim)
 
 
 def test_disabled_buttons_say_there_is_nothing_to_do_and_change_nothing(page, sim):
@@ -97,7 +101,7 @@ def test_disabled_buttons_say_there_is_nothing_to_do_and_change_nothing(page, si
 
 def test_skipped_undo_is_shown(page, sim):
     ball = add_ball(sim)
-    sim.delete_object(ball, add_to_undo_list=False)  # what run() does when an object leaves the screen
+    sim.scene.remove(ball)  # what run() does when an object leaves the screen
     click(page.undo_button)
     assert message(page) == f"Nothing undone: {ball.name} is no longer in the scene"
 
@@ -255,11 +259,11 @@ def test_shortcuts_undo_and_redo_in_the_simulator(page, sim):
     ball = add_ball(sim)
 
     run_one_frame(page, key(pygame.K_z, COMMAND))
-    assert ball not in sim.objects
+    assert ball.name not in names(sim)
     assert message(page) == f"Undid: add {ball.name}"
 
     run_one_frame(page, key(pygame.K_z, COMMAND | SHIFT))
-    assert ball in sim.objects
+    assert ball.name in names(sim)
     assert message(page) == f"Redid: add {ball.name}"
 
 
@@ -276,7 +280,7 @@ def test_save_as_csv_says_whether_it_saved(sim, tmp_path, monkeypatch):
     page.object_data = {}
     assert save() == "Saved object_data.csv, but no graph data has been recorded yet"
 
-    page.object_data = {ball: [sim.get_graph_data(ball)]}
+    page.object_data = {ball.name: [sim.get_graph_data(ball)]}
     assert save() == "Graph data saved to object_data.csv"
 
     (tmp_path / "object_data.csv").unlink()

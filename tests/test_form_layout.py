@@ -25,10 +25,6 @@ def app():
     app.setStyleSheet(style_sheet)
 
 
-class FakeCannon:
-    angle = 0
-
-
 @pytest.fixture
 def forms(app, sim):
     """Every number form, shown as in the app."""
@@ -39,7 +35,7 @@ def forms(app, sim):
 
     sim.add_object(ball_data(), resolved=True)
     shown = {"ball": AddObjectWindow("ball", sim), "block": AddObjectWindow("block", sim),
-             "force": ForceInput(sim, sim.objects[-1]), "projectile": ProjectileInput(sim, FakeCannon(), "projectile")}
+             "force": ForceInput(sim, sim.objects[-1].name), "projectile": ProjectileInput(sim, sim.add_cannon(800))}
     for form in shown.values():
         form.show()
     app.processEvents()

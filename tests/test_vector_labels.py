@@ -1,8 +1,9 @@
 """Velocity and force labels stay clear of each other, the object and the arrows, and are readable on the grid.
 
-The simulation draws onto a recording surface, so every label blitted is captured with its rectangle; the
+The simulation's drawer draws onto a recording surface, so every label blitted is captured with its rectangle; the
 arrows are captured by wrapping pygame.draw.line and pygame.draw.polygon. Each draw call still really draws.
 """
+from dataclasses import replace
 from itertools import combinations
 
 import pygame
@@ -50,28 +51,30 @@ def arrows(monkeypatch):
     return drawn
 
 
-def object_rect(obj):
-    """The screen rectangle the object covers, from pymunk's own bounding box."""
-    bb = obj.shape.cache_bb()  # y points down on screen, so pymunk's "bottom" is the top edge
-    return pygame.Rect(bb.left, bb.bottom, bb.right - bb.left, bb.top - bb.bottom)
+def object_rect(sim, obj):
+    """The screen rectangle the object covers, from pymunk's own bounding box in metres."""
+    bb = obj.shape.cache_bb()
+    left, top = sim.transform.world_to_screen((bb.left, bb.top))
+    right, bottom = sim.transform.world_to_screen((bb.right, bb.bottom))
+    return pygame.Rect(left, top, right - left, bottom - top)
 
 
-def draw_labels(sim, data, force=None, angle=0.0):
-    """Add an object and draw its velocity arrows, and its force arrows if a force (N, up positive) is given.
+def draw_labels(sim, data, force=None, angle=0.0, surface=None):
+    """Add an object turned to angle (radians, anticlockwise) and draw its velocity arrows, and its force arrows
+    if a force (N, up positive) is given, onto surface or a new recording surface.
 
     Returns the object and the rectangles of the labels drawn, in drawing order."""
-    sim.add_object(data, resolved=True)
-    obj = sim.objects[-1]
-    obj.body.angle = angle
+    obj = sim.add_object(data, resolved=True)
+    if angle:
+        now = sim.scene.snapshot()
+        sim.scene.restore(replace(now, objects=tuple(replace(d, angle=angle) for d in now.objects)))
     obj.show_force_vectors = force is not None
     if force:
         sim.apply_force_to_object(obj, {"force_x": force[0], "force_y": force[1]}, resolved=True)
-    sim.window = RecordingSurface(SCREEN.size)
-    sim.window.fill(GRID_BLUE)
-    sim.draw_velocity_vectors(obj)
-    if force is not None:
-        sim.draw_force_vectors(obj)
-    return obj, list(sim.window.blitted)
+    surface = surface if surface is not None else RecordingSurface(SCREEN.size)
+    surface.fill(GRID_BLUE)
+    sim.drawer.draw_vectors(surface, sim.scene)
+    return obj, list(surface.blitted)
 
 
 def expected_label_count(data, force):
@@ -116,7 +119,7 @@ def test_labels_clear_of_each_other_the_object_and_the_arrows(sim, arrows, data,
     for first, second in combinations(labels, 2):
         assert not first.colliderect(second), f"labels overlap: {first} and {second}"
     for label in labels:
-        assert not label.colliderect(object_rect(obj)), f"label {label} covers the object {object_rect(obj)}"
+        assert not label.colliderect(object_rect(sim, obj)), f"label {label} covers the object"
         for arrow in arrows:
             assert not label.colliderect(arrow), f"label {label} covers an arrow {arrow}"
 
@@ -136,7 +139,7 @@ def test_labels_stay_on_screen_when_the_arrow_runs_off_it(sim, position, velocit
     obj, labels = draw_labels(sim, data)
     assert len(labels) == 1
     assert SCREEN.contains(labels[0])
-    assert not labels[0].colliderect(object_rect(obj))
+    assert not labels[0].colliderect(object_rect(sim, obj))
 
 
 @pytest.mark.parametrize("data, force", [
@@ -153,13 +156,15 @@ def test_labels_stay_on_screen_near_the_edges(sim, arrows, data, force):
         assert not first.colliderect(second)
     for label in labels:
         assert SCREEN.contains(label), f"label {label} is off screen"
-        assert not label.colliderect(object_rect(obj))
+        assert not label.colliderect(object_rect(sim, obj))
         assert label.collidelist(arrows) == -1
 
 
 def test_labels_have_a_light_background_on_the_grid(sim):
-    obj, labels = draw_labels(sim, ball_data(initial_velocity_x=3, initial_velocity_y=4), force=(150, 100))
+    surface = RecordingSurface(SCREEN.size)
+    obj, labels = draw_labels(sim, ball_data(initial_velocity_x=3, initial_velocity_y=4), force=(150, 100),
+                              surface=surface)
     for label in labels:
         # just inside the label's left edge, in the padding beside the text
-        r, g, b, *_ = sim.window.get_at((label.left + 3, label.centery))
+        r, g, b, *_ = surface.get_at((label.left + 3, label.centery))
         assert min(r, g, b) > 190, f"label background at {label} is {(r, g, b)}, not light"

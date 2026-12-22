@@ -15,7 +15,7 @@ set-up described in the README:
 
 The database itself must already exist. The tables are created on first
 connection if they are missing, and older tables are brought up to date (see
-_widen_password_column).
+_widen_password_column and _widen_mass_column).
 
 Existing code keeps using `from database import cursor, db`: both names stand in
 for the real connection and cursor, and connect when first used.
@@ -28,6 +28,11 @@ _connection = None
 _cursor = None
 
 PASSWORD_COLUMN_LENGTH = 255    # room for the salted hashes made by passwords.py, with space to spare
+
+# Masses are entered to 3 decimal places (down to 0.001 kg), so they're stored that way. 11 digits keeps the 8
+# whole-number digits the column had when it held 2 decimal places, so every mass saved before still fits.
+MASS_DECIMAL_PLACES = 3
+MASS_COLUMN_TYPE = f"DECIMAL(11, {MASS_DECIMAL_PLACES})"
 
 
 def connection_settings():
@@ -51,6 +56,7 @@ def get_connection():
         cursor = connection.cursor()
         _create_tables(cursor)
         _widen_password_column(cursor)
+        _widen_mass_column(cursor)
         connection.commit()
         _connection, _cursor = connection, cursor  # only kept once set-up has succeeded
     return _connection
@@ -77,7 +83,7 @@ def _create_tables(cursor):
                     FPS INT DEFAULT 60,
                     date_created DATETIME)''')
 
-    cursor.execute('''CREATE TABLE IF NOT EXISTS Objects(
+    cursor.execute(f'''CREATE TABLE IF NOT EXISTS Objects(
                     objectID INT AUTO_INCREMENT PRIMARY KEY,
                     object_name VARCHAR(50) NOT NULL,
                     projectID int NOT NULL,
@@ -87,7 +93,7 @@ def _create_tables(cursor):
                     position_x smallint UNSIGNED NOT NULL, position_y smallint UNSIGNED,
                     velocity_x DECIMAL(10, 2), velocity_y DECIMAL(10, 2),
                     force_x DECIMAL(10, 2), force_y DECIMAL(10, 2),
-                    angle DECIMAL(10, 2), mass DECIMAL(10, 2),
+                    angle DECIMAL(10, 2), mass {MASS_COLUMN_TYPE},
                     friction DECIMAL(10, 2), elasticity DECIMAL(10, 2),
                     radius DECIMAL(10, 2), width DECIMAL(10, 2), height DECIMAL(10, 2))''')
 
@@ -121,6 +127,20 @@ def _widen_password_column(cursor):
     row = cursor.fetchone()
     if row is not None and row[0] is not None and int(row[0]) < PASSWORD_COLUMN_LENGTH:
         cursor.execute(f"ALTER TABLE Credentials MODIFY password VARCHAR({PASSWORD_COLUMN_LENGTH}) NOT NULL")
+
+
+def _widen_mass_column(cursor):
+    """Store masses to 3 decimal places in an Objects table made when the column held only 2.
+
+    With 2 places, a mass under 0.005 kg was saved as 0 and its project couldn't be opened, and 0.057 kg became 0.06.
+    Like the password column, it's only changed when needed, so this is safe on every start, and widening keeps the
+    saved values (12.34 becomes 12.340).
+    """
+    cursor.execute("SELECT NUMERIC_SCALE FROM INFORMATION_SCHEMA.COLUMNS "
+                   "WHERE TABLE_SCHEMA = DATABASE() AND LOWER(TABLE_NAME) = 'objects' AND COLUMN_NAME = 'mass'")
+    row = cursor.fetchone()
+    if row is not None and row[0] is not None and int(row[0]) < MASS_DECIMAL_PLACES:
+        cursor.execute(f"ALTER TABLE Objects MODIFY mass {MASS_COLUMN_TYPE}")
 
 
 class _ConnectOnFirstUse:

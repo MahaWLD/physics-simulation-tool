@@ -58,7 +58,7 @@ def test_closing_the_graph_clears_recorded_data(page, sim):
     ball = sim.objects[-1]
 
     toggle()  # open
-    page.object_data = {ball: [sim.get_graph_data(ball)]}  # as run() records while the graph is shown
+    page.object_data = {ball.name: [sim.get_graph_data(ball)]}  # as run() records while the graph is shown
 
     toggle()  # close
     assert page.object_data == {}

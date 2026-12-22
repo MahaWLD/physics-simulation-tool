@@ -5,8 +5,6 @@ import mysql.connector
 
 import database
 from Pages.login_page import LoginPage
-from simulation import Simulation
-from Pages.simulator_page import SimulatorPage
 
 
 def database_available():

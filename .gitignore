@@ -11,7 +11,8 @@ venv/
 .DS_Store
 Thumbs.db
 
-# Runtime state the app rewrites while running (simulation.py creates it if missing)
+# Restart file written by older versions of the app (restart now keeps the scene in memory); kept ignored
+# because existing copies of the project may still have one
 simulation_state.json
 
 # Graph data the "Save as CSV" button writes (replaced on every export)

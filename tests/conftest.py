@@ -39,8 +39,7 @@ def window():
 @pytest.fixture
 def make_sim(window, monkeypatch):
     """Return a function that creates a fresh Simulation, as the app does when a project opens."""
-    # Images are loaded with paths relative to the project folder. The simulation also
-    # writes simulation_state.json here, which git ignores.
+    # Images are loaded with paths relative to the project folder.
     monkeypatch.chdir(PROJECT_ROOT)
     from simulation import Simulation
 

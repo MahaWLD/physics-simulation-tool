@@ -139,17 +139,11 @@ class GraphDataInput(QWidget):
         self.update_object_list_button.clicked.connect(self.__update_object_combobox)
 
     def __plot_graph(self):
-        self.object_selected = self.__find_object_selected()
+        # the object's name: the simulator finds it by name each frame, so if undo puts back a new object with
+        # the same name, its graph carries on
+        self.object_selected = self.object_selected_combobox.currentText() or None
         self.variable = self.variable_combobox.currentText()
         self.graph.max_value = self.max_graph_value[self.variable]
-
-    def __find_object_selected(self):  # linear search
-        obj_name = self.object_selected_combobox.currentText()
-        items = self.__simulation.objects + self.__simulation.models
-        for obj in items:
-            if obj_name == obj.name:
-                object_selected = obj
-                return object_selected
 
     def __update_object_combobox(self):
         self.object_selected_combobox.clear()

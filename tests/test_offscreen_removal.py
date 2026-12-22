@@ -1,7 +1,8 @@
-"""Removing an off-screen object must not skip the next object in the same frame."""
+"""Objects that leave the scene are removed in the frame they leave it, and removing one doesn't skip the next."""
 from types import SimpleNamespace
 
 import pygame
+import pytest
 
 from helpers import ball_data
 
@@ -22,6 +23,7 @@ def bare_page(sim):
     page._SimulatorPage__simulation = sim
     page._SimulatorPage__graph_input = SimpleNamespace(graph=SimpleNamespace(show_graph=False),
                                                        object_selected=None)
+    page._SimulatorPage__cannon_buttons = {}
     page.settings_window = SimpleNamespace(dark_mode=False, show_grid=False)
     page.buttons = []
     page.object_data = {}
@@ -31,19 +33,15 @@ def bare_page(sim):
     return page
 
 
-def test_object_after_removed_one_is_still_processed(sim, monkeypatch):
-    sim.add_object(ball_data(position=(-100, 300)), resolved=True)  # off-screen: removed this frame
-    sim.add_object(ball_data(position=(400, 300)), resolved=True)   # on-screen: must still be processed
-    off_screen, on_screen = sim.objects[-2], sim.objects[-1]
-    assert sim.objects.index(off_screen) + 1 == sim.objects.index(on_screen)  # adjacent, removed one first
-
-    processed = []
-    real_apply_force = sim.apply_force
-    monkeypatch.setattr(sim, "apply_force",
-                        lambda obj, force: (processed.append(obj), real_apply_force(obj, force)))
+def test_objects_outside_the_scene_are_removed_without_skipping_the_next(sim, monkeypatch):
+    first_out = sim.add_object(ball_data(position=(-100, 300)), resolved=True)   # left of the left wall
+    second_out = sim.add_object(ball_data(position=(1700, 300)), resolved=True)  # right after it in the list
+    inside = sim.add_object(ball_data(position=(400, 300)), resolved=True)
+    sim.apply_force_to_object(inside, {"force_x": 10, "force_y": 0}, resolved=True)
+    sim.resume = True
 
     run_one_frame(bare_page(sim), monkeypatch)
 
-    assert off_screen not in sim.objects
-    assert on_screen in sim.objects
-    assert on_screen in processed  # its force was re-applied this frame, not skipped
+    assert sim.objects == [inside]
+    assert first_out not in sim.objects and second_out not in sim.objects
+    assert inside.velocity[0] == pytest.approx(10 / 2 * sim.DT)  # its force still acted: a = F / m

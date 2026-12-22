@@ -1,7 +1,8 @@
 """Saving and opening projects: asking before replacing one, and showing what happened.
 
 The app's queries run on an in-memory SQLite database standing in for MySQL, so a failed save
-can be checked for leaving the saved project exactly as it was.
+can be checked for leaving the saved project exactly as it was. Like MySQL's SMALLINT UNSIGNED columns in strict
+mode, its positions refuse numbers outside 0 to 65535.
 """
 import sqlite3
 from datetime import datetime
@@ -25,7 +26,8 @@ CREATE TABLE Objects(
     object_name TEXT NOT NULL,
     projectID INT NOT NULL,
     object_type TEXT NOT NULL,
-    position_x REAL NOT NULL, position_y REAL,
+    position_x REAL NOT NULL CHECK (position_x > -0.5 AND position_x < 65535.5),
+    position_y REAL CHECK (position_y > -0.5 AND position_y < 65535.5),
     velocity_x REAL, velocity_y REAL, force_x REAL, force_y REAL,
     angle REAL, mass REAL, friction REAL, elasticity REAL,
     radius REAL, width REAL, height REAL,
@@ -88,8 +90,8 @@ def saved_object_names(database, project_name):
 
 
 def user_objects(sim):
-    """The balls and blocks a user added (not the platform or the projectile in a cannon)."""
-    return [obj for obj in sim.objects if obj.__class__.__name__ in ("Ball", "Block")]
+    """The balls and blocks a user added (not the projectile in a cannon)."""
+    return [obj for obj in sim.objects if obj.kind in ("Ball", "Block")]
 
 
 # ---- Simulation ---------------------------------------------------------------------------
@@ -155,7 +157,7 @@ def test_saved_project_opens_with_its_objects(make_sim, database):
 
     loaded = make_sim()
     loaded.load_project("Lab 1")
-    assert sorted(obj.__class__.__name__ for obj in user_objects(loaded)) == ["Ball", "Block"]
+    assert sorted(obj.kind for obj in user_objects(loaded)) == ["Ball", "Block"]
 
 
 def test_failed_open_raises_instead_of_printing(make_sim, database):
@@ -164,6 +166,69 @@ def test_failed_open_raises_instead_of_printing(make_sim, database):
     database.fail_on = "FROM OBJECTS"
     with pytest.raises(mysql.connector.Error):
         sim.load_project("Lab 1")
+
+
+def test_opening_a_project_is_not_undoable(make_sim, database):
+    sim = make_sim()
+    sim.add_object(ball_data(position=(300, 300)), resolved=True)
+    sim.add_object(block_data(position=(900, 300)), resolved=True)
+    sim.add_cannon(1200)
+    sim.save_as_project("Lab 1")
+
+    loaded = make_sim()
+    loaded.load_project("Lab 1")
+    assert not loaded.can_undo()    # the history starts empty, with the undo button faded
+    assert loaded.undo_action() == "Nothing to undo"
+    assert [obj.name for obj in loaded.objects] == ["Ball 1", "Block 1", "Projectile 1"]
+
+
+def test_objects_added_after_opening_are_numbered_after_the_opened_ones(make_sim, database):
+    sim = make_sim()
+    sim.add_cannon(1200)    # a cannon no longer counts as one of the balls
+    sim.add_object(ball_data(), resolved=True)
+    assert [obj.name for obj in user_objects(sim)] == ["Ball 1"]
+    sim.save_as_project("Lab 1")
+
+    loaded = make_sim()
+    loaded.load_project("Lab 1")
+    added = loaded.add_object(ball_data(), resolved=True)
+    assert added.name == "Ball 2"
+    assert loaded.undo_action() == "Undid: add Ball 2"   # only what was done after opening is undone
+    assert loaded.undo_action() == "Nothing to undo"
+
+
+def test_a_cannon_keeps_its_position_and_angle_through_save_and_open(make_sim, database):
+    sim = make_sim()
+    cannon = sim.add_cannon(800)    # where the user clicked, in pixels: 16 m
+    sim.scene.aim(cannon, 35)
+    sim.save_as_project("Lab 1")
+
+    loaded = make_sim()
+    loaded.load_project("Lab 1")
+    (opened,) = loaded.scene.models
+    assert (opened.x, opened.angle_degrees) == (16, 35)
+    assert loaded.scene.projectile_of(opened).position[0] == 16    # with its projectile in its barrel
+
+
+def test_the_projectile_motion_model_can_be_saved(app, make_sim, database, window, monkeypatch):
+    import pygame
+    import Pages.prebuilt_models_page
+
+    opened = []
+    monkeypatch.setattr(pygame.display, "set_mode", lambda *args, **kwargs: window)
+    monkeypatch.setattr(Pages.prebuilt_models_page, "SimulatorPage",
+                        lambda simulation: type("Simulator", (), {"run": lambda self: opened.append(simulation)})())
+    monkeypatch.chdir(PROJECT_ROOT)
+    page = Pages.prebuilt_models_page.PrebuiltModelsPage(QtWidgets.QStackedWidget(), "tester")
+    page.model_list.itemClicked.emit(page.model_list.item(0))   # "Projectile Motion"
+    (model,) = opened
+
+    model.save_as_project("Projectile Motion")  # its cannon's picture starts left of the screen
+
+    loaded = make_sim()
+    loaded.load_project("Projectile Motion")
+    (cannon,) = loaded.scene.models
+    assert cannon.x == 3    # 150 pixels from the left, where the model puts it
 
 
 # ---- Frame rate ---------------------------------------------------------------------------
@@ -206,8 +271,6 @@ def test_each_project_opens_at_its_own_frame_rate(make_sim, database):
 
 
 def test_velocities_and_forces_keep_their_units_at_a_restored_frame_rate(make_sim, database):
-    from helpers import velocity_m
-
     sim = make_sim()
     sim.change_fps(25)
     sim.add_object(ball_data(initial_velocity_x=3, initial_velocity_y=4), resolved=True)
@@ -219,8 +282,8 @@ def test_velocities_and_forces_keep_their_units_at_a_restored_frame_rate(make_si
     loaded.load_project("Lab 1")
     restored = user_objects(loaded)[0]
     assert loaded.FPS == 25
-    assert velocity_m(restored) == pytest.approx((3, 4), abs=0.01)     # m/s, up positive
-    assert (restored.force_x, restored.force_y) == pytest.approx((ball.force_x, ball.force_y), abs=0.01)
+    assert restored.velocity == pytest.approx((3, 4), abs=0.01)     # m/s, up positive
+    assert restored.applied_force == pytest.approx((10, 5), abs=0.01)     # newtons, up positive
 
 
 def save_with_fps(sim, database, name, fps):

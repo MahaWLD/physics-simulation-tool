@@ -3,7 +3,7 @@ import math
 from PyQt5.QtWidgets import QWidget
 from PyQt5 import QtCore, QtGui, QtWidgets
 
-from simulation_objects import Cannon
+from engine import Cannon
 from SimulationTabs.number_input import NumberInput, MASS_LIMITS, ELASTICITY_LIMITS, FRICTION_LIMITS
 
 
@@ -272,13 +272,9 @@ class SceneObjectProperties(QWidget):
         self.gravitational_acceleration_spinbox.setValue(acceleration)  # which highlights the planet's button
         self.__simulation.edit_gravitational_acceleration(acceleration)
 
-    def __find_object_selected(self):  # linear search
-        obj_name = self.object_selected_combobox.currentText()
-        items = self.__simulation.objects + self.__simulation.models
-        for obj in items:
-            if obj_name == obj.name:
-                object_selected = obj
-                return object_selected
+    def __find_object_selected(self):
+        # the object, boundary or cannon with the selected name, or None if it has gone
+        return self.__simulation.scene.find(self.object_selected_combobox.currentText())
 
     def __object_in_scene(self):
         # the list only refreshes a few times a second, so the selected object may have just left the screen,
@@ -316,9 +312,9 @@ class SceneObjectProperties(QWidget):
             values = {"mass": None, "elasticity": None, "friction": None}
         else:
             values = {
-                "mass": obj.shape.mass if hasattr(obj, "mass") else None,
-                "elasticity": obj.shape.elasticity,
-                "friction": obj.shape.friction
+                "mass": getattr(obj, "mass", None),     # kg
+                "elasticity": obj.elasticity,
+                "friction": obj.friction
             }
         for name, spinbox in self.__property_spinboxes.items():
             self.__show_value(spinbox, values[name])
@@ -354,18 +350,18 @@ class SceneObjectProperties(QWidget):
             return  # a cannon has no mass, elasticity or friction to edit
 
         # a box shows the value rounded to its decimal places and kept within its limits, so take only the
-        # values the user has changed; the rest keep the object's exact value
-        properties_data = {}
-        for name, spinbox in self.__property_spinboxes.items():
-            if spinbox.value() == self.__shown_values.get(name):
-                properties_data[name] = getattr(obj.shape, name)
-            else:
-                properties_data[name] = float(spinbox.value())
-        self.__simulation.edit_object_properties(obj, properties_data)
+        # values the user has changed; the rest keep the object's exact value. A greyed-out box is a property
+        # the object doesn't have, such as a platform's mass.
+        properties_data = {name: float(spinbox.value()) for name, spinbox in self.__property_spinboxes.items()
+                           if spinbox.isEnabled() and spinbox.value() != self.__shown_values.get(name)}
+        if properties_data:
+            self.__simulation.edit_object_properties(obj, properties_data)
         self.__display_properties()
 
     def __names_in_scene(self):
-        return [obj.name for obj in self.__simulation.objects + self.__simulation.models]
+        # the objects, then the platform, ceiling and walls, then the cannons
+        scene = self.__simulation.scene
+        return [obj.name for obj in scene.objects + scene.boundaries + scene.models]
 
     def __names_in_list(self):
         combo = self.object_selected_combobox
@@ -398,7 +394,7 @@ class SceneObjectProperties(QWidget):
         object_selected = self.__object_in_scene()
         if object_selected is None:
             return
-        self.__simulation.delete_object(object_selected, True)
+        self.__simulation.delete_object(object_selected)
         self.__update_object_combobox()  # take the deleted object out of the list
 
     # the checkboxes set the object's setting to match, rather than toggling it, so the two can't drift apart
@@ -416,23 +412,24 @@ class SceneObjectProperties(QWidget):
         obj = self.__object_in_scene()
         if obj is None:
             return
-        self.apply_force_window = ForceInput(self.__simulation, obj)
+        self.apply_force_window = ForceInput(self.__simulation, obj.name)
         self.apply_force_window.show()
 
     def __remove_all_forces(self):
         obj = self.__object_in_scene()
         if obj is None:
             return
-        obj.force_x = 0
-        obj.force_y = 0
+        self.__simulation.remove_all_forces(obj)
 
 
 class ForceInput(QWidget):
-    def __init__(self, simulation, obj):
+    def __init__(self, simulation, object_name):
         super().__init__()
         self.__WIDTH, self.__HEIGHT = 486, 232  # room for two lines of error message under the tabs
         self.__simulation = simulation
-        self.__object = obj
+        # the object is found by its name when Done is pressed: by then it may have gone, or undo may have put
+        # back a new object with the same name
+        self.__object_name = object_name
         self.__initUI()
 
     @staticmethod
@@ -531,7 +528,7 @@ class ForceInput(QWidget):
     def __collect_data(self):
         button = self.sender()
         resolved = button == self.done_button  # which tab's Done button was pressed
-        force_data = {"object": self.__object}
+        force_data = {}
 
         try:
             if resolved:
@@ -544,8 +541,13 @@ class ForceInput(QWidget):
             self.invalid_label.setText(str(ve))
             return
 
+        obj = self.__simulation.find_object(self.__object_name)
+        if obj is None:  # deleted, undone or off the screen since the form was opened: keep the form open
+            self.invalid_label.setText(f"{self.__object_name} is no longer in the scene")
+            return
+
         try:
-            self.__simulation.apply_force_to_object(self.__object, force_data, resolved=resolved)
+            self.__simulation.apply_force_to_object(obj, force_data, resolved=resolved)
         except Exception as e:
             self.invalid_label.setText(f"Could not apply the force: {e}")
             return

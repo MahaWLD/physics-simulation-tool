@@ -118,7 +118,7 @@ def test_showing_an_object_does_not_change_its_settings(panel, sim):
 def test_buttons_ignore_an_object_that_has_gone(panel, sim, press):
     gone, kept = sim.objects
     select(panel, gone.name)
-    sim.delete_object(gone, add_to_undo_list=False)  # e.g. it left the screen; the panel isn't told
+    sim.scene.remove(gone)  # e.g. it left the screen; the panel isn't told
 
     press(panel)  # used to crash the app
 
@@ -131,7 +131,7 @@ def test_buttons_ignore_an_object_that_has_gone(panel, sim, press):
 def test_message_clears_when_another_object_is_chosen(panel, sim):
     gone, kept = sim.objects
     select(panel, gone.name)
-    sim.delete_object(gone, add_to_undo_list=False)
+    sim.scene.remove(gone)
     panel.delete_object_button.click()
 
     select(panel, "Platform")
@@ -151,13 +151,13 @@ def test_deleting_takes_the_object_out_of_the_list(panel, sim):
 
 def test_buttons_still_work_on_an_object_in_the_scene(panel, sim):
     first, _ = sim.objects
-    first.force_x, first.force_y = 100, -50
+    sim.scene.apply_force(first, (2, -1))
     select(panel, first.name)
 
     panel.remove_all_forces_button.click()
     panel.apply_force_button.click()
 
-    assert (first.force_x, first.force_y) == (0, 0)
+    assert first.applied_force == (0, 0)
     assert panel.apply_force_window.isVisible()
     panel.apply_force_window.close()
 
@@ -171,15 +171,15 @@ def test_added_objects_appear_by_themselves(panel, sim):
 
 
 def test_a_cannon_and_its_projectile_appear_by_themselves(panel, sim):
-    sim.add_cannon(800)
-    cannon, projectile = sim.models[-1], sim.objects[-1]
+    cannon = sim.add_cannon(800)
+    projectile = sim.scene.projectile_of(cannon)
     assert wait_until(lambda: {cannon.name, projectile.name} <= set(names_in_list(panel)))
 
 
 @pytest.mark.parametrize("remove", [
-    lambda sim, obj: sim.delete_object(obj, add_to_undo_list=True),
+    lambda sim, obj: sim.delete_object(obj),
     lambda sim, obj: sim.undo_action(),  # undoes adding the last object
-    lambda sim, obj: sim.delete_object(obj, add_to_undo_list=False),  # what happens when it leaves the screen
+    lambda sim, obj: sim.scene.remove(obj),  # what happens when it leaves the screen
 ], ids=["deleted", "undone", "left the screen"])
 def test_removed_objects_disappear_by_themselves(panel, sim, remove):
     kept, gone = sim.objects
@@ -194,9 +194,9 @@ def test_removed_objects_disappear_by_themselves(panel, sim, remove):
 
 def test_when_the_selected_object_goes_the_panel_says_so(panel, sim):
     gone, kept = sim.objects
-    kept.shape.mass = 4.0
+    sim.scene.set_properties(kept, mass=4.0)
     select(panel, gone.name)
-    sim.delete_object(gone, add_to_undo_list=False)
+    sim.scene.remove(gone)
 
     assert wait_until(lambda: gone.name not in names_in_list(panel))
     assert panel.status_label.text() == f"{gone.name} is no longer in the scene"
@@ -217,7 +217,7 @@ def test_refreshing_keeps_the_selection_and_what_the_user_is_typing(panel, sim):
 
     assert panel.object_selected_combobox.currentText() == second.name
     assert box.text() == "7.5 kg"
-    assert second.shape.mass == 2.0  # not applied until confirmed
+    assert second.mass == 2.0  # not applied until confirmed
 
 
 def test_the_list_stops_refreshing_once_the_panel_is_closed(panel, sim):
@@ -275,7 +275,7 @@ def test_boxes_keep_values_within_limits(panel, box, entered, kept_to):
 @pytest.mark.parametrize("mass", [0.057, 1500])  # a tennis ball, a car
 def test_everyday_masses_are_shown_exactly(panel, sim, mass):
     first, second = sim.objects
-    first.shape.mass = mass
+    sim.scene.set_properties(first, mass=mass)
     select(panel, second.name)
     select(panel, first.name)
     assert panel.mass_spinbox.value() == pytest.approx(mass)
@@ -291,13 +291,13 @@ def test_confirm_edits_applies_the_new_values(panel, sim):
     panel.friction_spinbox.setValue(0.2)
     panel.confirm_edits_button.click()
 
-    assert (first.shape.mass, first.shape.elasticity, first.shape.friction) == pytest.approx((3.5, 0.8, 0.2))
+    assert (first.mass, first.elasticity, first.friction) == pytest.approx((3.5, 0.8, 0.2))
 
 
 def show_object_with_unusual_values(panel, sim):
     """An object whose values a box can't show exactly: above the mass limit, and with three decimal places."""
     first, second = sim.objects
-    first.shape.mass, first.shape.friction = 20000, 0.555
+    sim.scene.set_properties(first, mass=20000, friction=0.555)
     select(panel, second.name)
     select(panel, first.name)
     return first
@@ -308,33 +308,32 @@ def test_confirm_edits_leaves_values_the_user_did_not_change(panel, sim):
     panel.elasticity_spinbox.setValue(0.9)
     panel.confirm_edits_button.click()
 
-    assert obj.shape.elasticity == pytest.approx(0.9)
-    assert (obj.shape.mass, obj.shape.friction) == (20000, 0.555)  # not kept to the limit, not rounded
+    assert obj.elasticity == pytest.approx(0.9)
+    assert (obj.mass, obj.friction) == (20000, 0.555)  # not kept to the limit, not rounded
 
 
 def test_choosing_a_planet_leaves_the_selected_object_alone(panel, sim):
     obj = show_object_with_unusual_values(panel, sim)
     panel.moon_gravitational_acceleration_button.click()
 
-    assert sim.space.gravity[1] == pytest.approx(sim.get_gravitational_acceleration("Moon") * 50)
-    assert (obj.shape.mass, obj.shape.friction) == (20000, 0.555)
+    assert sim.scene.gravity == pytest.approx(sim.get_gravitational_acceleration("Moon"))
+    assert (obj.mass, obj.friction) == (20000, 0.555)
 
 
 def test_a_platform_has_no_mass_but_its_surface_can_be_edited(panel, sim):
-    platform = next(model for model in sim.models if model.name == "Platform")
+    platform = sim.scene.find("Platform")
     select(panel, "Platform")
     assert not panel.mass_spinbox.isEnabled()
     assert panel.elasticity_spinbox.isEnabled() and panel.friction_spinbox.isEnabled()
-    assert panel.friction_spinbox.value() == pytest.approx(platform.shape.friction)
+    assert panel.friction_spinbox.value() == pytest.approx(platform.friction)
 
     panel.friction_spinbox.setValue(0.9)
     panel.confirm_edits_button.click()
-    assert platform.shape.friction == pytest.approx(0.9)
+    assert platform.friction == pytest.approx(0.9)
 
 
 def test_a_cannon_has_no_properties_to_edit(panel, sim, slot_errors):
-    sim.add_cannon(800)
-    cannon = sim.models[-1]
+    cannon = sim.add_cannon(800)
     assert wait_until(lambda: cannon.name in names_in_list(panel))
     select(panel, cannon.name)
     assert not any(box.isEnabled() for box in (panel.mass_spinbox, panel.elasticity_spinbox, panel.friction_spinbox))
@@ -343,13 +342,13 @@ def test_a_cannon_has_no_properties_to_edit(panel, sim, slot_errors):
     panel.moon_gravitational_acceleration_button.click()
 
     assert slot_errors == []
-    assert sim.space.gravity[1] == pytest.approx(sim.get_gravitational_acceleration("Moon") * 50)
+    assert sim.scene.gravity == pytest.approx(sim.get_gravitational_acceleration("Moon"))
 
 
 # ---- Layout ---------------------------------------------------------------------------------
 
 def show_longest_values(panel, sim, selected):
-    sim.objects[0].shape.mass = 10000  # the largest mass the box allows
+    sim.scene.set_properties(sim.objects[0], mass=10000)  # the largest mass the box allows
     select(panel, sim.objects[1].name)
     select(panel, sim.objects[0].name if selected == "a ball" else "Platform")
     panel.gravitational_acceleration_spinbox.setValue(100)
@@ -431,8 +430,8 @@ def shown_gravity(panel):
 def test_the_scene_reports_its_gravity_in_metres_per_second_squared(sim):
     assert sim.get_current_gravitational_acceleration() == pytest.approx(9.8)  # Earth's, to start with
     sim.edit_gravitational_acceleration(1.6)
-    assert sim.space.gravity[1] == pytest.approx(1.6 * 50)  # stored in pixels, pointing down the screen
-    assert sim.get_current_gravitational_acceleration() == pytest.approx(1.6)  # but reported positive
+    assert sim.scene.gravity == pytest.approx(1.6)  # the scene's, positive downwards
+    assert sim.get_current_gravitational_acceleration() == pytest.approx(1.6)
 
 
 @pytest.mark.parametrize("planet", ["Earth", "Moon", "Mars", "Jupiter"])
@@ -496,7 +495,7 @@ def test_opening_or_showing_the_panel_changes_nothing(panel, sim, monkeypatch):
     assert shown_gravity(panel) == pytest.approx(1.6)
     assert gravity_edits == []
     assert sim.get_current_gravitational_acceleration() == pytest.approx(1.6)
-    assert first.shape.mass == 2.0  # the typed mass isn't applied either
+    assert first.mass == 2.0  # the typed mass isn't applied either
 
 
 @pytest.mark.parametrize("gravity", [150, -9.8, 9.876], ids=["above the limit", "upwards", "three decimal places"])
@@ -510,5 +509,85 @@ def test_confirm_edits_keeps_a_gravity_the_box_cannot_show(open_panel, sim, grav
     panel.mass_spinbox.setValue(3.5)
     panel.confirm_edits_button.click()
 
-    assert obj.shape.mass == pytest.approx(3.5)
+    assert obj.mass == pytest.approx(3.5)
     assert sim.get_current_gravitational_acceleration() == pytest.approx(gravity)  # not kept to the box's limits
+
+
+# ---- What the panel does can be undone ------------------------------------------------------
+
+def test_deleting_from_the_panel_can_be_undone(panel, sim):
+    first, second = sim.objects
+    select(panel, first.name)
+    panel.delete_object_button.click()
+
+    assert sim.undo_action() == f"Undid: delete {first.name}"
+    assert [obj.name for obj in sim.objects] == [second.name, first.name]
+
+
+def test_confirmed_edits_can_be_undone(panel, sim):
+    first, _ = sim.objects
+    select(panel, first.name)
+    panel.mass_spinbox.setValue(3.5)
+    panel.confirm_edits_button.click()
+
+    assert sim.undo_action() == f"Undid: edit {first.name}"
+    assert first.mass == 2.0
+    assert sim.redo_action() == f"Redid: edit {first.name}"
+    assert first.mass == 3.5
+
+
+def test_removing_all_forces_from_the_panel_can_be_undone(panel, sim):
+    first, _ = sim.objects
+    sim.apply_force_to_object(first, {"force_x": 30, "force_y": -20}, resolved=True)
+    select(panel, first.name)
+    panel.remove_all_forces_button.click()
+
+    assert first.applied_force == (0, 0)
+    assert sim.undo_action() == f"Undid: remove forces from {first.name}"
+    assert first.applied_force == (30, -20)
+
+
+def open_force_form(panel, sim, name):
+    select(panel, name)
+    panel.apply_force_button.click()
+    form = panel.apply_force_window
+    form.x_spinbox.setValue(40)
+    return form
+
+
+def test_a_force_applied_from_the_form_can_be_undone(panel, sim):
+    first, _ = sim.objects
+    form = open_force_form(panel, sim, first.name)
+    form.done_button.click()
+
+    assert not form.isVisible()
+    assert first.applied_force == (40, 0)
+    assert sim.undo_action() == f"Undid: force on {first.name}"
+    assert first.applied_force == (0, 0)
+
+
+def test_the_force_form_applies_to_an_object_undo_has_put_back(panel, sim):
+    first, _ = sim.objects
+    form = open_force_form(panel, sim, first.name)
+    sim.delete_object(first)
+    sim.undo_action()   # puts back a new object with the same name
+    restored = sim.find_object(first.name)
+    assert restored is not first
+
+    form.done_button.click()
+
+    assert not form.isVisible()
+    assert restored.applied_force == (40, 0)
+
+
+def test_the_force_form_says_when_its_object_has_gone(panel, sim):
+    first, _ = sim.objects
+    form = open_force_form(panel, sim, first.name)
+    sim.scene.remove(first)     # it left the screen while the form was open
+
+    form.done_button.click()
+
+    assert form.isVisible()     # so the message can be read
+    assert form.invalid_label.text() == f"{first.name} is no longer in the scene"
+    assert first.applied_force == (0, 0)
+    form.close()

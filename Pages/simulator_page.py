@@ -28,6 +28,7 @@ class SimulatorPage(Page):
         self.settings_window.simulation = simulation
 
         self.object_data = {}   # for CSV
+        self.__cannon_buttons = {}  # each cannon in the scene -> its two buttons
 
     def __initUI(self):
         super()._initUI()
@@ -94,24 +95,37 @@ class SimulatorPage(Page):
                                                    function=self.__save_project)
             self.buttons.append(self.save_button)
 
-    def __show_cannon_buttons(self, cannon, projectile, position_x):
+    def __update_cannon_buttons(self):
+        # each cannon has its two buttons under it, from the first frame it is in the scene until it leaves it
+        scene = self.__simulation.scene
+        cannons = scene.models
+        for cannon in cannons:
+            if cannon not in self.__cannon_buttons:
+                position_x = self.__simulation.drawer.cannon_rect(scene, cannon).left + 100
+                self.__cannon_buttons[cannon] = self.__show_cannon_buttons(cannon, position_x)
+        for cannon in list(self.__cannon_buttons):
+            if cannon not in cannons:   # e.g. it was added after play was pressed, and restart took it away
+                for button in self.__cannon_buttons.pop(cannon):
+                    self.buttons.remove(button)
+
+    def __show_cannon_buttons(self, cannon, position_x):
         self.projectile_input_button = pygameUI.TextButton((position_x, 700), 175, 25, "Input angle/initial velocity",
                                                            "#d1dbe3", 16,
-                                                           function=lambda: self.__show_projectile_input(cannon,
-                                                                                                         projectile))
+                                                           function=lambda: self.__show_projectile_input(cannon))
         self.buttons.append(self.projectile_input_button)
 
         self.reload_button = pygameUI.TextButton((position_x + 180, 700), 100, 25, "Reload cannon", "#d1dbe3", 16,
-                                                 function=lambda: self.__reload_cannon(cannon, projectile))
+                                                 function=lambda: self.__reload_cannon(cannon))
         self.buttons.append(self.reload_button)
+        return self.projectile_input_button, self.reload_button
 
-    def __show_projectile_input(self, cannon, projectile):
-        self.projectile_input = ProjectileInput(self.__simulation, cannon, projectile)
+    def __show_projectile_input(self, cannon):
+        self.projectile_input = ProjectileInput(self.__simulation, cannon)
         self.projectile_input.show()
         self.__show_message_box("Rotate the cannon and choose an initial velocity")
 
-    def __reload_cannon(self, cannon, projectile):
-        self.__simulation.reload_cannon(cannon, projectile)
+    def __reload_cannon(self, cannon):
+        self.__simulation.reload_cannon(cannon)
 
     def __show_save_as_csv_button(self):
         self.save_as_csv_button = pygameUI.TextButton((1200, 875), 200, 20, "Save as CSV", "grey", 26, "black",
@@ -172,16 +186,14 @@ class SimulatorPage(Page):
             self.__simulation.resume = True
             self.pause_resume_button.image_path = "Images/Simulator/Icons/PauseIcon.svg"
 
-            self.__simulation.save_state(self.__simulation.state_file)
-            self.__simulation.save_time()
+            self.__simulation.save_restart_point()  # restart goes back to here
         self.pause_resume_button.update_image()
 
     def __restart(self):
         self.__simulation.resume = False
         self.pause_resume_button.image_path = "Images/Simulator/Icons/ResumeIcon.svg"
         self.pause_resume_button.update_image()
-        self.__simulation.load_state(self.__simulation.state_file)
-        self.__simulation.load_time()  # back to the time when play was last pressed, like the objects
+        self.__simulation.restart()  # back to when play was last pressed, with the time then
         self.__show_message_box("Simulation restarted")
 
         self.object_data = {}
@@ -216,10 +228,10 @@ class SimulatorPage(Page):
                 writer = csv.DictWriter(csvfile, fieldnames=fieldnames)
                 writer.writeheader()
 
-                # object_data maps each object to a list of recorded samples: write one row per sample
-                for obj, samples in self.object_data.items():
+                # object_data maps each object's name to a list of recorded samples: write one row per sample
+                for name, samples in self.object_data.items():
                     for sample in samples:
-                        writer.writerow({"Object": obj.name, **sample})
+                        writer.writerow({"Object": name, **sample})
         except OSError:  # e.g. the file is open in a spreadsheet program, which locks it on Windows
             return f"Couldn't save {filename}. If it's open in another program, close it and try again"
 
@@ -275,50 +287,35 @@ class SimulatorPage(Page):
             self.__simulation.window.blit(self.scale_image, (1450, 50))
             self.__simulation.window.blit(self.positive_direction_image, (50, 50))
 
-            for obj in self.__simulation.objects:
-                obj.draw()
-
-            for obj in self.__simulation.models:
-                obj.draw()
+            # the boundaries, objects and cannons
+            self.__simulation.drawer.draw_scene(self.__simulation.window, self.__simulation.scene)
 
             if self.__graph_input.graph.show_graph and self.__graph_input.object_selected is not None:
                 pygame.draw.rect(self.__simulation.window, "white", (990, 665, 420, 220))  # border
-                data = self.__simulation.get_graph_data(self.__graph_input.object_selected)
-                data = data[self.__graph_input.variable]
-                self.__graph_input.graph.update_plot(data)
+                name = self.__graph_input.object_selected
+                obj = self.__simulation.find_object(name)
+                if obj is not None:     # while it is out of the scene (deleted, say) its graph waits for it
+                    object_data = self.__simulation.get_graph_data(obj)
+                    self.__graph_input.graph.update_plot(object_data[self.__graph_input.variable])
+                    if self.__simulation.resume:
+                        # by name, so an object that undo puts back carries on with its own samples
+                        self.object_data.setdefault(name, []).append(object_data)
                 self.__graph_input.graph.draw_on(self.__simulation.window)
-
-                if self.__simulation.resume:
-                    object_data = self.__simulation.get_graph_data(self.__graph_input.object_selected)
-                    self.object_data.setdefault(self.__graph_input.object_selected, []).append(object_data)
 
             # if resumed, update simulation (this also advances the simulated time)
             if self.__simulation.resume:
                 self.__simulation.step()
 
+            self.__update_cannon_buttons()  # before the buttons are drawn, so a new cannon's show straight away
+
             for button in self.buttons:
                 button.draw(self.__simulation.window)
 
-            for obj in self.__simulation.models:
-                if obj.__class__.__name__ == "Cannon":
-                    if not obj.show_cannon_buttons:
-                        projectile = self.__simulation.cannon_projectile_mapping[obj]
-                        self.__show_cannon_buttons(obj, projectile, obj.position_x + 100)
-                        obj.show_cannon_buttons = True
+            # each object's velocity and force arrows and their labels, on top of the buttons
+            self.__simulation.drawer.draw_vectors(self.__simulation.window, self.__simulation.scene)
 
-            # iterate over a copy so removing an off-screen object doesn't skip the next one
-            for obj in list(self.__simulation.objects):   # for each object in the scene
-                if obj.show_velocity_vectors:
-                    self.__simulation.draw_velocity_vectors(obj)
-                if obj.show_force_vectors:
-                    self.__simulation.draw_force_vectors(obj)
-                obj.body.force = (0, 0)  # continuously clear and apply force
-                self.__simulation.apply_force(obj, (obj.force_x, obj.force_y))
-
-                # if object tunnelling occurs
-                if obj.body.position[0] < 0 or obj.body.position[0] > self.__simulation.WIDTH or \
-                        obj.body.position[1] < 0 or obj.body.position[1] > self.__simulation.HEIGHT:
-                    self.__simulation.delete_object(obj, False)     # do not add action to undo/redo list
+            # objects that tunnel through a wall and leave the scene are removed (not recorded for undo)
+            self.__simulation.scene.remove_objects_outside()
 
             pygame.display.flip()
             clock.tick(self.__simulation.FPS)

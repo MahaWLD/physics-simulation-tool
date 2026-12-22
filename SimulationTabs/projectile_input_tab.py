@@ -5,12 +5,11 @@ from SimulationTabs.number_input import NumberInput
 
 
 class ProjectileInput(QWidget):
-    def __init__(self, simulation, cannon, projectile):
+    def __init__(self, simulation, cannon):
         super().__init__()
         self.__WIDTH, self.__HEIGHT = 345, 300
         self.__simulation = simulation
-        self.__cannon = cannon
-        self.__projectile = projectile
+        self.__cannon = cannon  # the scene finds its projectile when it fires
         self.__initUI()
 
     def __initUI(self):
@@ -27,7 +26,7 @@ class ProjectileInput(QWidget):
         # anticlockwise from the positive horizontal: 0° fires to the right and 90° straight up; past 90° the
         # cannon's picture would be drawn upside down, so it stops there; it starts at the cannon's current angle,
         # so leaving it as it is keeps the cannon where it is
-        self.angle_spinbox = NumberInput(self, "Angle", "°", 0, 90, value=self.__cannon.angle, step=5)
+        self.angle_spinbox = NumberInput(self, "Angle", "°", 0, 90, value=self.__cannon.angle_degrees, step=5)
         self.angle_spinbox.setGeometry(QtCore.QRect(215, 20, 110, 31))
 
         self.initial_velocity_label = QtWidgets.QLabel(self)
@@ -85,10 +84,10 @@ class ProjectileInput(QWidget):
             return
 
         try:
-            if angle != self.__cannon.angle:  # rotating redraws the image pixel by pixel, so only when it changes
-                self.__cannon.rotate_cannon(angle)
+            if angle != self.__cannon.angle_degrees:  # the picture is turned pixel by pixel for each new angle
+                self.__simulation.scene.aim(self.__cannon, angle)
             if initial_velocity > 0:
-                self.__simulation.launch_projectile(self.__projectile, self.__cannon.angle, initial_velocity)
+                self.__simulation.launch_projectile(self.__cannon, self.__cannon.angle_degrees, initial_velocity)
         except Exception as e:
             self.invalid_label.setText(f"Could not launch the projectile: {e}")
             return

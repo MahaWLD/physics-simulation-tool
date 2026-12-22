@@ -20,7 +20,9 @@ class SchemaCursor:
         if self.fail_on and q.startswith(self.fail_on):
             raise mysql.connector.errors.ProgrammingError(msg="ALTER command denied", errno=1142)
         if "INFORMATION_SCHEMA.COLUMNS" in q:
-            self._row = None if self.password_length is None else (self.password_length,)
+            # only the password column's query gets an answer; the other column checks find nothing to change
+            asks_for_password = "'CREDENTIALS'" in q and self.password_length is not None
+            self._row = (self.password_length,) if asks_for_password else None
         elif q.startswith("ALTER TABLE CREDENTIALS MODIFY PASSWORD VARCHAR(255)"):
             self.password_length = 255
 

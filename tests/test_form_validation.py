@@ -8,7 +8,7 @@ from PyQt5.QtCore import Qt
 from PyQt5.QtTest import QTest
 from PyQt5.QtWidgets import QApplication
 
-from helpers import PIXELS_PER_METRE, ball_data, velocity_m
+from helpers import ball_data
 
 
 @pytest.fixture(scope="module")
@@ -101,7 +101,7 @@ def test_add_ball_at_an_angle_uses_that_tabs_boxes(add_form):
 
 
 def test_added_objects_have_the_sizes_and_velocity_entered_in_si_units(qapp, sim, monkeypatch):
-    # the form passes metres and m/s with up positive; the simulation turns them into pixels with y down
+    # the form passes metres and m/s with up positive, as the scene has them
     from SimulationTabs.object_tab import AddObjectWindow
 
     monkeypatch.setattr(sim, "get_mouse_position", lambda: (400, 300))
@@ -113,8 +113,8 @@ def test_added_objects_have_the_sizes_and_velocity_entered_in_si_units(qapp, sim
     type_into(form.y_spinbox, "3")
     form.done_button.click()
     ball = sim.objects[-1]
-    assert ball.radius == 0.5 * PIXELS_PER_METRE
-    assert velocity_m(ball) == pytest.approx((2, 3))  # moving up and to the right
+    assert ball.radius == 0.5
+    assert ball.velocity == pytest.approx((2, 3))  # moving up and to the right
 
     form = AddObjectWindow("block", sim)
     form.show()
@@ -124,8 +124,8 @@ def test_added_objects_have_the_sizes_and_velocity_entered_in_si_units(qapp, sim
     type_into(form.angle_spinbox, "90")
     form.done_button_2.click()
     block = sim.objects[-1]
-    assert block.size == (2 * PIXELS_PER_METRE, 0.5 * PIXELS_PER_METRE)
-    assert velocity_m(block) == pytest.approx((0, 4))  # straight up
+    assert (block.width, block.height) == (2, 0.5)
+    assert block.velocity == pytest.approx((0, 4))  # straight up
 
 
 @pytest.mark.parametrize("obj, field, minimum, maximum", [
@@ -242,7 +242,7 @@ def force_form(qapp, sim, monkeypatch):
     sim.add_object(ball_data(), resolved=True)
     apply = Recorder()
     monkeypatch.setattr(sim, "apply_force_to_object", apply)
-    form = ForceInput(sim, sim.objects[-1])
+    form = ForceInput(sim, sim.objects[-1].name)
     form.show()
     form.apply = apply
     return form
@@ -319,38 +319,35 @@ def test_applied_force_is_in_newtons_with_up_positive(qapp, sim):
 
     sim.add_object(ball_data(), resolved=True)
     ball = sim.objects[-1]
-    form = ForceInput(sim, ball)
+    form = ForceInput(sim, ball.name)
     form.show()
     type_into(form.y_spinbox, "10")
     form.done_button.click()
 
-    # stored in the engine's units: pixels with y pointing down
-    assert (ball.force_x, ball.force_y) == (0, -10 * PIXELS_PER_METRE)
+    # newtons with up positive, as the scene has them
+    assert ball.applied_force == (0, 10)
 
 
 # ---- Projectile input form ------------------------------------------------------------
 
-class FakeCannon:
-    def __init__(self, angle=0):
-        self.angle, self.rotations = angle, []
-
-    def rotate_cannon(self, angle):
-        self.rotations.append(angle)
-        self.angle = angle
-
-
 @pytest.fixture
 def projectile_form(qapp, sim, monkeypatch):
+    """Return a function that opens the projectile form for a cannon in the scene, with the cannon's aiming and
+    the launch recorded."""
     from SimulationTabs.projectile_input_tab import ProjectileInput
 
     launch = Recorder()
     monkeypatch.setattr(sim, "launch_projectile", launch)
+    aims = []
+    real_aim = sim.scene.aim
+    monkeypatch.setattr(sim.scene, "aim", lambda cannon, angle: (aims.append(angle), real_aim(cannon, angle)))
 
     def open_form(cannon_angle=0):
-        cannon = FakeCannon(cannon_angle)
-        form = ProjectileInput(sim, cannon, projectile="projectile")
+        cannon = sim.add_cannon(800)
+        real_aim(cannon, cannon_angle)
+        form = ProjectileInput(sim, cannon)
         form.show()
-        form.cannon, form.launch = cannon, launch
+        form.cannon, form.launch, form.aims = cannon, launch, aims
         return form
 
     return open_form
@@ -364,8 +361,9 @@ def test_projectile_rotates_and_launches(projectile_form):
 
     assert not form.isVisible()
     assert form.invalid_label.text() == ""
-    assert form.cannon.rotations == [30.0]
-    assert form.launch.calls == [(("projectile", 30.0, 12.0), {})]
+    assert form.aims == [30.0]
+    assert form.cannon.angle_degrees == 30
+    assert form.launch.calls == [((form.cannon, 30.0, 12.0), {})]
 
 
 def test_projectile_angle_starts_at_the_cannons_angle_and_is_not_redrawn_if_unchanged(projectile_form):
@@ -375,8 +373,8 @@ def test_projectile_angle_starts_at_the_cannons_angle_and_is_not_redrawn_if_unch
     type_into(form.initial_velocity_spinbox, "8")
     form.confirm_button_box.accepted.emit()
 
-    assert form.cannon.rotations == []  # redrawing the cannon is slow, so it's skipped
-    assert form.launch.calls == [(("projectile", 60, 8.0), {})]
+    assert form.aims == []  # each new angle turns the cannon's picture pixel by pixel, so it's skipped
+    assert form.launch.calls == [((form.cannon, 60, 8.0), {})]
 
 
 def test_projectile_zero_velocity_only_rotates(projectile_form):
@@ -386,7 +384,7 @@ def test_projectile_zero_velocity_only_rotates(projectile_form):
     form.confirm_button_box.accepted.emit()
 
     assert not form.isVisible()
-    assert form.cannon.rotations == [45.0]
+    assert form.aims == [45.0]
     assert form.launch.calls == []
 
 
@@ -409,7 +407,7 @@ def test_projectile_unfinished_velocity_changes_nothing(projectile_form):
 
     assert form.isVisible()
     assert form.invalid_label.text() == "Initial velocity must be a number between 0 and 50 m/s"
-    assert form.cannon.rotations == []  # the cannon is not half-updated
+    assert form.aims == [] and form.cannon.angle_degrees == 0  # the cannon is not half-updated
     assert form.launch.calls == []
 
 
@@ -421,7 +419,7 @@ def test_projectile_limits(projectile_form, field, minimum, maximum):
 
 
 def test_projectile_launch_error_keeps_form_open(projectile_form, sim, monkeypatch):
-    def fail(projectile, angle, initial_velocity):
+    def fail(cannon, angle, initial_velocity):
         raise RuntimeError("no projectile loaded")
 
     form = projectile_form()
@@ -436,13 +434,13 @@ def test_projectile_launch_error_keeps_form_open(projectile_form, sim, monkeypat
 def test_projectile_launches_in_metres_per_second_with_up_positive(qapp, sim):
     from SimulationTabs.projectile_input_tab import ProjectileInput
 
-    sim.add_cannon(800)
-    cannon, projectile = sim.models[-1], sim.objects[-1]
-    form = ProjectileInput(sim, cannon, projectile)
+    cannon = sim.add_cannon(800)
+    projectile = sim.scene.projectile_of(cannon)
+    form = ProjectileInput(sim, cannon)
     form.show()
     type_into(form.angle_spinbox, "90")
     type_into(form.initial_velocity_spinbox, "12")
     form.confirm_button_box.accepted.emit()
 
-    assert cannon.angle == 90
-    assert velocity_m(projectile) == pytest.approx((0, 12))  # straight up
+    assert cannon.angle_degrees == 90
+    assert projectile.velocity == pytest.approx((0, 12))  # straight up
