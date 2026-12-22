@@ -1,8 +1,8 @@
 # Physics-Simulation-Tool
 
 Python-based physics simulation tool to model abstract motion.
-
-<img width="1658" height="974" alt="PhysicsSimulationTool" src="https://github.com/user-attachments/assets/bea2626f-a8c1-4b7e-acd2-bae16df5c041" />
+<img width="3024" height="1964" alt="image" src="https://github.com/user-attachments/assets/a0b3f985-4e4e-4d20-bfb0-55dfc19946b7" />
+<img width="3024" height="1964" alt="image" src="https://github.com/user-attachments/assets/117fdef2-bcb5-477f-ad3b-256e568a61d8" />
 
 ## Design
 
