@@ -13,11 +13,14 @@ class Button(ABC):
     def draw(self, screen):
         pass
 
+    def contains(self, position):
+        x, y = position
+        return self.pos[0] <= x <= self.pos[0] + self.width and self.pos[1] <= y <= self.pos[1] + self.height
+
     def clicked(self, event):
         if event.type == pygame.MOUSEBUTTONDOWN:
             if event.button == 1:
-                x, y = event.pos
-                if self.pos[0] <= x <= self.pos[0] + self.width and self.pos[1] <= y <= self.pos[1] + self.height:
+                if self.contains(event.pos):
                     if self.function:
                         self.function()
 

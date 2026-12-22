@@ -9,7 +9,7 @@ import pytest
 from PyQt5.QtWidgets import QApplication
 
 import pygameUI
-from helpers import ball_data
+from helpers import ball_data, step
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 COMMAND = pygame.KMOD_META if sys.platform == "darwin" else pygame.KMOD_CTRL  # this machine's shortcut key
@@ -158,8 +158,7 @@ def test_status_shows_running_or_paused_and_the_simulated_time(page, sim):
     assert status(page) == "Paused · t = 0.0 s"
     play_pause(page)
     assert status(page) == "Running · t = 0.0 s"
-    for _ in range(192):  # 3.2 s at 60 steps a second
-        sim.step()
+    step(sim, 3.2)
     assert status(page) == "Running · t = 3.2 s"
     play_pause(page)
     assert status(page) == "Paused · t = 3.2 s"
@@ -172,23 +171,23 @@ def test_time_advances_only_while_running(page, sim):
     run_one_frame(page, key(pygame.K_SPACE))  # space still plays and pauses
     assert sim.resume
     run_one_frame(page)
-    assert sim.simulated_time == pytest.approx(2 * sim.DT)
+    assert sim.simulated_time == pytest.approx(2 / sim.FPS)
 
     run_one_frame(page, key(pygame.K_SPACE))
     assert not sim.resume
     run_one_frame(page)
-    assert sim.simulated_time == pytest.approx(2 * sim.DT)
+    assert sim.simulated_time == pytest.approx(2 / sim.FPS)
 
 
-def test_time_advances_by_the_time_step_in_use(sim):
+def test_time_advances_by_one_frame_at_the_frame_rate_in_use(sim):
     sim.change_fps(30)
     for _ in range(30):
-        sim.step()
+        sim.advance_frame()
     assert sim.simulated_time == pytest.approx(1.0)
 
     sim.set_to_default_fps()
     for _ in range(60):
-        sim.step()
+        sim.advance_frame()
     assert sim.simulated_time == pytest.approx(2.0)
 
 
@@ -200,8 +199,7 @@ def test_each_simulation_starts_at_zero(make_sim):
 
 def test_restart_resets_the_time(page, sim):
     play_pause(page)
-    for _ in range(90):
-        sim.step()
+    step(sim, 1.5)
     page._SimulatorPage__restart()
     assert status(page) == "Paused · t = 0.0 s"
 
@@ -209,19 +207,18 @@ def test_restart_resets_the_time(page, sim):
 def test_restart_goes_back_to_the_time_play_was_last_pressed(page, sim):
     """Restart restores the objects saved when play was last pressed, so the time goes back to then too."""
     play_pause(page)
-    for _ in range(60):
-        sim.step()
+    step(sim, 1.0)
     play_pause(page)  # pause at 1.0 s
     play_pause(page)  # play again: the state and the time are saved here
-    for _ in range(30):
-        sim.step()
+    step(sim, 0.5)
     page._SimulatorPage__restart()
     assert sim.simulated_time == pytest.approx(1.0)
 
 
 def test_status_is_drawn_clear_of_the_other_buttons(page):
     assert page.status_label in page.buttons  # drawn every frame with the buttons
-    label = pygame.Rect(page.status_label.pos, page.status_label.font.size("Running · t = 9999.9 s"))
+    longest = "Running at 1/10 speed · t = 9999.9 s"
+    label = pygame.Rect(page.status_label.pos, page.status_label.font.size(longest))
     for button in page.buttons:
         if button is not page.status_label:
             assert not label.colliderect(pygame.Rect(button.pos, (button.width, button.height))), button

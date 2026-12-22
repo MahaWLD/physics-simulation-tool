@@ -55,9 +55,8 @@ def key(k, mods=0):
     return pygame.event.Event(pygame.KEYDOWN, key=k, mod=mods)
 
 
-def place_from_the_objects_tab(page, sim, monkeypatch, choose, at):
-    """Open the objects tab, choose an object or model, and click in the scene at a pixel position."""
-    monkeypatch.setattr(sim, "get_mouse_position", lambda: at)  # the real one waits for a click in the scene
+def choose_from_the_objects_tab(page, choose):
+    """Open the objects tab and choose an object or model."""
     page._SimulatorPage__show_object_tab()
     choose(page.objects_tab)
 
@@ -68,15 +67,19 @@ def pixel(sim, position):
     return tuple(sim.window.get_at((round(x), round(y))))[:3]
 
 
-def test_adding_running_firing_undoing_and_restarting(page, sim, monkeypatch):
+def test_adding_running_firing_undoing_and_restarting(page, sim):
     # a ball from the add-object form, placed by a click at (400, 300) pixels
-    place_from_the_objects_tab(page, sim, monkeypatch, lambda tab: tab.object_button1.click(), at=(400, 300))
+    choose_from_the_objects_tab(page, lambda tab: tab.object_button1.click())
     page.objects_tab.add_object_window.done_button.click()
+    run_frames(page)
+    run_frames(page, events=[click_at(400, 300)])
     (ball,) = sim.objects
     assert ball.position == (8, 12)
 
     # a cannon from the prebuilt models tab, centred where the click was
-    place_from_the_objects_tab(page, sim, monkeypatch, lambda tab: tab.model1.click(), at=(800, 500))
+    choose_from_the_objects_tab(page, lambda tab: tab.model1.click())
+    run_frames(page)
+    run_frames(page, events=[click_at(800, 500)])
     (cannon,) = sim.scene.models
     projectile = sim.scene.projectile_of(cannon)
     assert cannon.x == 16
@@ -93,7 +96,7 @@ def test_adding_running_firing_undoing_and_restarting(page, sim, monkeypatch):
     run_frames(page, events=[key(pygame.K_SPACE)])
     run_frames(page, 29)
     assert sim.resume
-    assert sim.simulated_time == pytest.approx(30 * sim.DT)
+    assert sim.simulated_time == pytest.approx(30 / sim.FPS)
     assert ball.position[1] < 12
     assert pixel(sim, ball.position) != BACKGROUND
 
@@ -131,7 +134,7 @@ def test_adding_running_firing_undoing_and_restarting(page, sim, monkeypatch):
     # and it keeps running afterwards
     run_frames(page, events=[key(pygame.K_SPACE)])
     run_frames(page, 9)
-    assert sim.simulated_time == pytest.approx(10 * sim.DT)
+    assert sim.simulated_time == pytest.approx(10 / sim.FPS)
 
 
 def test_arrows_are_drawn_on_top_of_the_buttons(page, sim, monkeypatch):
@@ -146,9 +149,9 @@ def test_arrows_are_drawn_on_top_of_the_buttons(page, sim, monkeypatch):
 
 def test_an_object_that_leaves_the_scene_is_removed_but_not_undone(page, sim):
     ball = sim.add_object({"object": "ball", "mass": 1.0, "elasticity": 0.5, "friction": 0.5,
-                           "position": (1580, 300), "radius": 0.1, "initial_velocity_x": 50,
+                           "position": (1700, 300), "radius": 0.1, "initial_velocity_x": 0,
                            "initial_velocity_y": 0}, resolved=True)
     sim.resume = True
     run_frames(page, 30)
-    assert ball not in sim.objects  # it tunnelled through the right wall
+    assert ball not in sim.objects  # it was put beyond the right wall, as nothing can pass through one
     assert sim.undo_action() == f"Nothing undone: {ball.name} is no longer in the scene"

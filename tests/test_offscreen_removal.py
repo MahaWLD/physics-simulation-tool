@@ -44,4 +44,4 @@ def test_objects_outside_the_scene_are_removed_without_skipping_the_next(sim, mo
 
     assert sim.objects == [inside]
     assert first_out not in sim.objects and second_out not in sim.objects
-    assert inside.velocity[0] == pytest.approx(10 / 2 * sim.DT)  # its force still acted: a = F / m
+    assert inside.velocity[0] == pytest.approx(10 / 2 / sim.FPS)  # its force still acted for the frame: v = Ft / m

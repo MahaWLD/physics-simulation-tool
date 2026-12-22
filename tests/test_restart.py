@@ -28,7 +28,7 @@ def press(page, button):
 
 def run(sim, seconds):
     for _ in range(round(seconds * sim.FPS)):
-        sim.step()
+        sim.advance_frame()
 
 
 @pytest.mark.parametrize("make", [ball_data, block_data], ids=["ball", "block"])
@@ -73,7 +73,7 @@ def test_restart_can_be_pressed_again_and_again(page, sim):
 def test_restart_brings_back_an_object_that_left_the_scene(page, sim):
     ball = sim.add_object(ball_data(position=(400, 300), initial_velocity_x=-50), resolved=True)
     press(page, "pause_resume")
-    sim.scene.remove(ball)  # as the simulator page removes one that tunnels out through a wall
+    sim.scene.remove(ball)  # as the simulator page removes one that is outside the scene
 
     press(page, "restart")
 

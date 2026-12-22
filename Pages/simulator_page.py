@@ -47,6 +47,11 @@ class SimulatorPage(Page):
         self.status_label = pygameUI.Label((235, 764), self.__status_text, 28, font_colour=(20, 25, 35))
         self.buttons.append(self.status_label)
 
+        # goes through the speeds, from normal to slow motion, each time it's clicked
+        self.speed_button = pygameUI.TextButton((235, 794), 110, 25, self.__speed_text(), "#d1dbe3", 20,
+                                                function=self.__change_speed)
+        self.buttons.append(self.speed_button)
+
         # undo and redo are drawn faded when there's nothing to undo or redo
         self.redo_button = pygameUI.IconButton((1110, 30), 51, 51, "Images/Simulator/Icons/RedoIcon.svg",
                                                function=self.__redo_action,
@@ -163,7 +168,16 @@ class SimulatorPage(Page):
 
     def __status_text(self):
         state = "Running" if self.__simulation.resume else "Paused"
+        if self.__simulation.speed != 1:
+            state += f" at {self.__simulation.speed_name} speed"
         return f"{state} · t = {self.__simulation.simulated_time:.1f} s"
+
+    def __speed_text(self):
+        return f"Speed: {self.__simulation.speed_name}x"
+
+    def __change_speed(self):
+        self.__simulation.change_to_next_speed()
+        self.speed_button.text = self.__speed_text()
 
     def __show_message_box(self, text):
         if hasattr(self, "message_box") and self.message_box in self.buttons:
@@ -177,6 +191,14 @@ class SimulatorPage(Page):
 
         # one-shot timer to remove this message 10 seconds after it appears (restarts any running timer)
         pygame.time.set_timer(pygame.USEREVENT, 10000, loops=1)
+
+    def __message_box_text(self):
+        return self.message_box.text if hasattr(self, "message_box") else None
+
+    def __remove_message_box(self):
+        if hasattr(self, "message_box"):
+            self.buttons.remove(self.message_box)
+            del self.message_box
 
     def __pause_resume(self):
         if self.__simulation.resume:  # pausing
@@ -197,11 +219,45 @@ class SimulatorPage(Page):
         self.__show_message_box("Simulation restarted")
 
         self.object_data = {}
+        self.__graph_input.graph.clear()
 
     def __show_object_tab(self):
         self.objects_tab = ObjectTab(self.__simulation)
         self.objects_tab.show()
-        self.__show_message_box("Choose where to place the object")
+        self.__show_message_box("Choose an object or model to add")
+
+    def __button_at(self, position):
+        # whether a click there would press one of the simulator's buttons; labels and messages can't be pressed
+        return any(button.function and button.contains(position) for button in self.buttons)
+
+    def __place_object(self, event):
+        # while an object or cannon is waiting to be placed, a left click in the scene places it and Esc cancels it.
+        # Returns whether the event did either, so nothing else uses it: a click on a button still presses it instead
+        placing = self.__simulation.placing
+        if placing is None or not placing.ready:
+            return False
+        if event.type == pygame.MOUSEBUTTONDOWN and event.button == 1 and not self.__button_at(event.pos):
+            self.__simulation.place_at(event.pos)
+            if self.__message_box_text() == placing.prompt:
+                self.__remove_message_box()
+            return True
+        if event.type == pygame.KEYDOWN and event.key == pygame.K_ESCAPE:
+            self.__show_message_box(self.__simulation.cancel_placing())
+            return True
+        return False
+
+    def __show_placing(self):
+        # says what to do when an object or cannon starts waiting to be placed, and draws its outline at the mouse,
+        # except where a click wouldn't place it
+        placing = self.__simulation.placing
+        if placing is None:
+            return
+        if not placing.ready:
+            placing.ready = True
+            self.__show_message_box(placing.prompt)
+        position = pygame.mouse.get_pos()
+        if pygame.mouse.get_focused() and not self.__button_at(position):
+            placing.draw_outline(self.__simulation.window, self.__simulation, position)
 
     def __toggle_graph(self):
         self.__graph_input.graph.toggle_graph()
@@ -217,11 +273,24 @@ class SimulatorPage(Page):
             self.__graph_input.show()
             self.__show_save_as_csv_button()
 
+    def __record_sample(self):
+        # adds the selected object's measurements now to the graph and to the data for the CSV file
+        if not self.__graph_input.graph.show_graph or self.__graph_input.object_selected is None:
+            return
+        # by name, so an object that undo puts back carries on with its own samples
+        name = self.__graph_input.object_selected
+        obj = self.__simulation.find_object(name)
+        if obj is not None:     # while it is out of the scene (deleted, say) its graph waits for it
+            measurements = self.__simulation.get_graph_data(obj)
+            time = round(self.__simulation.simulated_time, 2)
+            self.__graph_input.graph.add_sample(time, measurements[self.__graph_input.variable])
+            self.object_data.setdefault(name, []).append({"Time": time, **measurements})
+
     def __save_as_csv(self):
         # returns a short message saying whether the file was saved, for the "Save as CSV" button to show
         filename = "object_data.csv"
-        fieldnames = ["Object", "Height", "Velocity", "Vertical velocity", "Horizontal velocity", "Kinetic energy",
-                      "Gravitational potential energy"]
+        fieldnames = ["Object", "Time", "Height", "Velocity", "Vertical velocity", "Horizontal velocity",
+                      "Kinetic energy", "Gravitational potential energy"]
 
         try:
             with open(filename, 'w', newline='') as csvfile:
@@ -267,6 +336,8 @@ class SimulatorPage(Page):
             for event in pygame.event.get():
                 if event.type == pygame.QUIT:
                     run = False
+                elif self.__place_object(event):
+                    continue    # so a click that places an object doesn't also press something
                 elif event.type == pygame.KEYDOWN:
                     if event.key == pygame.K_SPACE:  # space can be used to resume/pause
                         self.__pause_resume()
@@ -275,9 +346,10 @@ class SimulatorPage(Page):
                     elif self.shortcut_for(event.key, event.mod) == "redo":    # Cmd/Ctrl+Shift+Z
                         self.__redo_action()
                 elif event.type == pygame.USEREVENT:
-                    if hasattr(self, "message_box"):
-                        self.buttons.remove(self.message_box)   # remove message box after 10 seconds
-                        del self.message_box
+                    if self.__simulation.placing is not None:
+                        self.__show_message_box(self.__simulation.placing.prompt)   # still waiting for the click
+                    else:
+                        self.__remove_message_box()     # after 10 seconds
                 for button in self.buttons:
                     button.clicked(event)
 
@@ -292,19 +364,11 @@ class SimulatorPage(Page):
 
             if self.__graph_input.graph.show_graph and self.__graph_input.object_selected is not None:
                 pygame.draw.rect(self.__simulation.window, "white", (990, 665, 420, 220))  # border
-                name = self.__graph_input.object_selected
-                obj = self.__simulation.find_object(name)
-                if obj is not None:     # while it is out of the scene (deleted, say) its graph waits for it
-                    object_data = self.__simulation.get_graph_data(obj)
-                    self.__graph_input.graph.update_plot(object_data[self.__graph_input.variable])
-                    if self.__simulation.resume:
-                        # by name, so an object that undo puts back carries on with its own samples
-                        self.object_data.setdefault(name, []).append(object_data)
                 self.__graph_input.graph.draw_on(self.__simulation.window)
 
-            # if resumed, update simulation (this also advances the simulated time)
+            # if resumed, update simulation (this also advances the simulated time and records the graph's data)
             if self.__simulation.resume:
-                self.__simulation.step()
+                self.__simulation.advance_frame(self.__record_sample)
 
             self.__update_cannon_buttons()  # before the buttons are drawn, so a new cannon's show straight away
 
@@ -314,7 +378,9 @@ class SimulatorPage(Page):
             # each object's velocity and force arrows and their labels, on top of the buttons
             self.__simulation.drawer.draw_vectors(self.__simulation.window, self.__simulation.scene)
 
-            # objects that tunnel through a wall and leave the scene are removed (not recorded for undo)
+            self.__show_placing()
+
+            # a safety net: objects can't pass through the walls, but any outside the scene is removed (not recorded for undo)
             self.__simulation.scene.remove_objects_outside()
 
             pygame.display.flip()

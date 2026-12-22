@@ -11,10 +11,12 @@ SceneDrawer draws a whole frame in one call, and draws the physics space once in
     x, y = drawer.transform.screen_to_world(event.pos)          # where a click was, in metres
 
 It draws what the simulator has always drawn, and it looks the same: pymunk's own drawing of the boundaries and
-objects, the cannon image, and each object's velocity and force arrows with their labels.
+objects, the cannon image (without the gaps it used to have when turned), and each object's velocity and force arrows
+with their labels.
 """
 import math
 import os
+from array import array
 
 import pygame
 import pymunk
@@ -156,56 +158,79 @@ def _finite(value, name):
     return number
 
 
+def _places_between(low, high, start, step, count):
+    """Which of the places 0 to count - 1 have low <= start + place * step < high, as (first, one past the last).
+    Everything is a whole number, so it is exact."""
+    if step < 0:  # the same question with every sign changed
+        low, high, start, step = 1 - high, 1 - low, -start, -step
+    if step == 0:
+        return (0, count) if low <= start < high else (0, 0)
+    return max(0, -((start - low) // step)), min(count, -((start - high) // step))  # -(a // b) rounds -a / b up
+
+
 def rotate_with_rotation_matrix(image, angle_degrees):
     """Return a copy of image turned angle_degrees anticlockwise about its centre, the same size as image.
 
-    Every pixel is moved on its own. Its position relative to the centre (the pivot) is multiplied by a 2 by 2
-    rotation matrix to find where it goes:
+    A 2 by 2 rotation matrix turns a position (x, y), measured from the centre (the pivot), by an angle t:
 
         [x']   [cos t  -sin t] [x]
         [y'] = [sin t   cos t] [y]
 
     On screen y points down, so turning anticlockwise as seen on screen is a turn of t = -angle in pixel coordinates.
 
-    Pixels that land outside the image are lost. Each pixel is sent to the nearest whole position, so a few pixels
-    of the result may receive none and stay transparent. Going through every pixel in Python takes about a tenth of a
-    second for the cannon image, which is why SceneDrawer keeps the result until the cannon's angle changes."""
-    centred_image = image.copy()
-    centred_image_rect = centred_image.get_rect()
+    Sending each pixel of the image to its new place would leave gaps, because after rounding to whole pixels some
+    places are sent two pixels and others none. So it works backwards: for each place (x', y') in the turned image,
+    the inverse matrix finds the position it came from, and the nearest pixel there is copied. The inverse of a
+    rotation matrix is its transpose, with the rows and columns swapped:
 
+        [x]   [ cos t  sin t] [x']
+        [y] = [-sin t  cos t] [y']
+
+    So the only transparent places are those where the image was transparent, or that came from outside it. The cannon
+    image takes about 5 thousandths of a second, and SceneDrawer keeps the result until the cannon's angle changes."""
+    width, height = image.get_size()
     # image will rotate about the centre
-    pivot_x, pivot_y = centred_image_rect.center
-
-    angle_rad = math.radians(angle_degrees)
+    pivot_x, pivot_y = image.get_rect().center
 
     # rotate anti-clockwise from the horizontal positive
-    sin_theta = math.sin(-angle_rad)
-    cos_theta = math.cos(-angle_rad)
+    angle_rad = math.radians(-angle_degrees)
+    sin_theta = math.sin(angle_rad)
+    cos_theta = math.cos(angle_rad)
 
-    # rotation matrix
     rotation_matrix = [
         [cos_theta, -sin_theta],
         [sin_theta, cos_theta]
     ]
+    inverse_matrix = [list(column) for column in zip(*rotation_matrix)]  # its transpose
 
-    # create a surface for the rotated image with transparency
-    rotated_rect = centred_image.get_rect()
-    rotated_image = pygame.Surface(rotated_rect.size, pygame.SRCALPHA)
+    # The matrix is applied to every pixel, so what follows is written for speed. Positions are kept as whole numbers
+    # of 65536ths of a pixel, so that >> 16 gives the pixel a position is in. One place to the right in the turned
+    # image always moves the position it came from by the same step: the inverse matrix's first column.
+    (step_x, down_x), (step_y, down_y) = [[round(value * 65536) for value in row] for row in inverse_matrix]
 
-    for x in range(centred_image.get_width()):
-        for y in range(centred_image.get_height()):
-            # find rotated coordinates: multiply the position relative to the pivot by the rotation matrix
-            rotated_x = (x - pivot_x) * rotation_matrix[0][0] + (y - pivot_y) * rotation_matrix[0][1]
-            rotated_x += pivot_x
-            rotated_x = int(round(rotated_x))
-            rotated_y = (x - pivot_x) * rotation_matrix[1][0] + (y - pivot_y) * rotation_matrix[1][1]
-            rotated_y += pivot_y
-            rotated_y = int(round(rotated_y))
+    # nothing outside the visible part of the image needs copying
+    visible = image.get_bounding_rect()
+    left, right, top, bottom = (edge << 16 for edge in (visible.left, visible.right, visible.top, visible.bottom))
 
-            pixel_colour = centred_image.get_at((x, y))
-            rotated_image.set_at((rotated_x, rotated_y), pixel_colour)  # ignored if outside the image
+    pixels = memoryview(pygame.image.tobytes(image, "RGBA")).cast("I")  # one 4-byte number for each pixel, row by row
+    rotated_pixels = memoryview(bytearray(4 * width * height)).cast("I")  # all transparent to start with
 
-    return rotated_image
+    for rotated_y in range(height):
+        # the position that the first place in this row came from, plus half a pixel to round to the nearest
+        x = (pivot_x << 16) - pivot_x * step_x + (rotated_y - pivot_y) * down_x + 32768
+        y = (pivot_y << 16) - pivot_x * step_y + (rotated_y - pivot_y) * down_y + 32768
+
+        # the places in this row that came from the visible part of the image, both across and down
+        first_across, end_across = _places_between(left, right, x, step_x, width)
+        first_down, end_down = _places_between(top, bottom, y, step_y, width)
+        first, end = max(first_across, first_down), min(end_across, end_down)
+        if first < end:
+            row = rotated_y * width
+            rotated_pixels[row + first:row + end] = array("I", [
+                pixels[((y + rotated_x * step_y) >> 16) * width + ((x + rotated_x * step_x) >> 16)]
+                for rotated_x in range(first, end)])
+
+    return pygame.image.frombytes(rotated_pixels.tobytes(), (width, height), "RGBA")
 
 
 class _ScreenDrawOptions(pymunk.pygame_util.DrawOptions):

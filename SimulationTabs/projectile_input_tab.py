@@ -84,7 +84,7 @@ class ProjectileInput(QWidget):
             return
 
         try:
-            if angle != self.__cannon.angle_degrees:  # the picture is turned pixel by pixel for each new angle
+            if angle != self.__cannon.angle_degrees:  # so the picture isn't turned again for nothing
                 self.__simulation.scene.aim(self.__cannon, angle)
             if initial_velocity > 0:
                 self.__simulation.launch_projectile(self.__cannon, self.__cannon.angle_degrees, initial_velocity)

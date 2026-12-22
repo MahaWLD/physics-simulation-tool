@@ -294,7 +294,7 @@ def test_restore_puts_back_the_same_projectile_after_it_left_the_scene(scene):
     cannon = scene.add_cannon(16)
     projectile = scene.projectile_of(cannon)
     snapshot = scene.snapshot()
-    scene.remove(projectile)   # as if it had flown out through a wall
+    scene.remove(projectile)   # as if it had left the scene
 
     scene.restore(snapshot)
 

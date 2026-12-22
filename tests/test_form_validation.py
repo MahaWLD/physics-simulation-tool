@@ -38,24 +38,22 @@ def type_into(box, text):
 
 @pytest.fixture
 def add_form(qapp, sim, monkeypatch):
-    """Return a function that opens the add-object form, with the scene click and add_object recorded."""
+    """Return a function that opens the add-object form, with add_object recorded."""
     from SimulationTabs.object_tab import AddObjectWindow
 
-    mouse = Recorder(result=(400, 300))
     add = Recorder()
-    monkeypatch.setattr(sim, "get_mouse_position", mouse)  # the real one waits for a click in the scene
     monkeypatch.setattr(sim, "add_object", add)
 
     def open_form(obj="ball"):
         form = AddObjectWindow(obj, sim)
         form.show()
-        form.mouse, form.add = mouse, add
+        form.add = add
         return form
 
     yield open_form
 
 
-def test_add_ball_valid_input(add_form):
+def test_add_ball_valid_input(add_form, sim):
     form = add_form("ball")
     type_into(form.mass_spinbox, "2")
     type_into(form.x_spinbox, "3")
@@ -63,7 +61,8 @@ def test_add_ball_valid_input(add_form):
     form.done_button.click()
 
     assert not form.isVisible()
-    assert len(form.mouse.calls) == 1
+    assert form.add.calls == []     # it waits for the user to click in the scene
+    sim.place_at((400, 300))
     assert len(form.add.calls) == 1
     (data,), kwargs = form.add.calls[0]
     assert kwargs == {"resolved": True}
@@ -71,13 +70,14 @@ def test_add_ball_valid_input(add_form):
                     "radius": 1.0, "initial_velocity_x": 3.0, "initial_velocity_y": -1.0}
 
 
-def test_add_block_valid_input(add_form):
+def test_add_block_valid_input(add_form, sim):
     form = add_form("block")
     type_into(form.width_spinbox, "2.5")
     type_into(form.height_spinbox, "0.4")
     type_into(form.elasticity_spinbox, "0.8")
     type_into(form.friction_spinbox, "1.2")
     form.done_button.click()
+    sim.place_at((400, 300))
 
     assert not form.isVisible()
     (data,), kwargs = form.add.calls[0]
@@ -86,12 +86,13 @@ def test_add_block_valid_input(add_form):
                     "width": 2.5, "height": 0.4, "initial_velocity_x": 0.0, "initial_velocity_y": 0.0}
 
 
-def test_add_ball_at_an_angle_uses_that_tabs_boxes(add_form):
+def test_add_ball_at_an_angle_uses_that_tabs_boxes(add_form, sim):
     form = add_form("ball")
     type_into(form.x_spinbox, "9")  # on the other tab, so not used
     type_into(form.velocity_spinbox, "5")
     type_into(form.angle_spinbox, "-30")
     form.done_button_2.click()
+    sim.place_at((400, 300))
 
     assert not form.isVisible()
     (data,), kwargs = form.add.calls[0]
@@ -100,11 +101,9 @@ def test_add_ball_at_an_angle_uses_that_tabs_boxes(add_form):
     assert "initial_velocity_x" not in data
 
 
-def test_added_objects_have_the_sizes_and_velocity_entered_in_si_units(qapp, sim, monkeypatch):
+def test_added_objects_have_the_sizes_and_velocity_entered_in_si_units(qapp, sim):
     # the form passes metres and m/s with up positive, as the scene has them
     from SimulationTabs.object_tab import AddObjectWindow
-
-    monkeypatch.setattr(sim, "get_mouse_position", lambda: (400, 300))
 
     form = AddObjectWindow("ball", sim)
     form.show()
@@ -112,6 +111,7 @@ def test_added_objects_have_the_sizes_and_velocity_entered_in_si_units(qapp, sim
     type_into(form.x_spinbox, "2")
     type_into(form.y_spinbox, "3")
     form.done_button.click()
+    sim.place_at((400, 300))
     ball = sim.objects[-1]
     assert ball.radius == 0.5
     assert ball.velocity == pytest.approx((2, 3))  # moving up and to the right
@@ -123,6 +123,7 @@ def test_added_objects_have_the_sizes_and_velocity_entered_in_si_units(qapp, sim
     type_into(form.velocity_spinbox, "4")
     type_into(form.angle_spinbox, "90")
     form.done_button_2.click()
+    sim.place_at((400, 300))
     block = sim.objects[-1]
     assert (block.width, block.height) == (2, 0.5)
     assert block.velocity == pytest.approx((0, 4))  # straight up
@@ -178,18 +179,18 @@ def test_only_numbers_within_the_limits_can_be_typed(add_form, typed, left):
     ("block", "height", "0", "Height must be a number between 0.1 and 12 m"),
     ("ball", "y", "-", "Vertical velocity must be a number between -50 and 50 m/s"),
 ])
-def test_add_object_unfinished_number_keeps_form_open(add_form, obj, field, typed, message):
+def test_add_object_unfinished_number_keeps_form_open(add_form, sim, obj, field, typed, message):
     form = add_form(obj)
     type_into(getattr(form, f"{field}_spinbox"), typed)
     form.done_button.click()
 
     assert form.isVisible()
     assert form.invalid_label.text() == message
-    assert form.mouse.calls == []  # the user is not asked to click in the scene
+    assert sim.placing is None  # the user is not asked to click in the scene
     assert form.add.calls == []
 
 
-def test_add_object_message_clears_once_the_number_is_fixed(add_form):
+def test_add_object_message_clears_once_the_number_is_fixed(add_form, sim):
     form = add_form("ball")
     type_into(form.angle_spinbox, "-")
     form.done_button_2.click()
@@ -200,6 +201,7 @@ def test_add_object_message_clears_once_the_number_is_fixed(add_form):
     form.done_button_2.click()
     assert not form.isVisible()
     assert form.invalid_label.text() == ""
+    sim.place_at((400, 300))
     (data,), kwargs = form.add.calls[0]
     assert data["velocity_angle"] == 45.0
 
@@ -228,6 +230,8 @@ def test_add_object_unexpected_error_reopens_form(add_form, sim, monkeypatch):
     form = add_form("ball")
     monkeypatch.setattr(sim, "add_object", fail)
     form.done_button.click()
+    assert not form.isVisible()
+    sim.place_at((400, 300))
 
     assert form.isVisible()
     assert "physics engine refused" in form.invalid_label.text()

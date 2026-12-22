@@ -7,8 +7,8 @@ Simulation is a thin layer over the parts that do the work:
  - drawer: draws the scene and the velocity and force arrows (scene_drawing.SceneDrawer)
  - ProjectStore: saves and opens projects in the database (projects.py)
 
-It adds what belongs to the simulator rather than the physics: whether it is running, its frame rate, the point
-that restart goes back to, and the user whose projects it saves and opens.
+It adds what belongs to the simulator rather than the physics: whether it is running, its frame rate and speed, the
+object waiting to be placed, the point that restart goes back to, and the user whose projects it saves and opens.
 """
 import pygame
 
@@ -20,8 +20,21 @@ from scene_drawing import PIXELS_PER_METRE, SceneDrawer, ScreenTransform
 
 DEFAULT_FPS = 60
 
+# The physics always moves in steps of this many seconds, whatever the frame rate, so the frame rate can't change the
+# results. It is small enough to keep a thrown ball within 1 cm of the equations of motion after a second. At 10, 20,
+# 30, 50, 60 and 100 FPS a frame is a whole number of steps.
+TIME_STEP = 1 / 600
+
+# the speeds the simulation can be watched at, in the order the speed button goes through them, and what each is called
+SPEEDS = {1: "1", 1 / 2: "1/2", 1 / 4: "1/4", 1 / 10: "1/10"}
+
+# the graph and its CSV file have a sample every 0.02 seconds of simulated time, whatever the frame rate
+STEPS_PER_SAMPLE = 12
+
 
 class Simulation:
+    DT = TIME_STEP
+
     def __init__(self, width, height, window, username):
         self.WIDTH, self.HEIGHT = width, height  # the window's size in pixels
         self.window = window
@@ -32,15 +45,21 @@ class Simulation:
         # pause by default
         self.resume = False
 
-        # default FPS and time step
+        # how many times a second the screen is redrawn
         self.FPS = DEFAULT_FPS
-        self.DT = 1 / self.FPS
+        # how fast simulated time passes on screen: 1 is real time and 1/2 is half as fast. It isn't saved with projects
+        self.speed = 1
+        # simulated time, in seconds, left over from earlier frames because it was less than a whole step
+        self.__time_owed = 0.0
 
         # the scene fills the window: 1600 by 900 pixels at 50 pixels to the metre is 32 by 18 metres
         self.scene = Scene(width / PIXELS_PER_METRE, height / PIXELS_PER_METRE)
         self.transform = ScreenTransform.for_scene(self.scene)
         self.history = History(self.scene)
         self.drawer = SceneDrawer(self.transform)
+
+        # the new object or cannon waiting for the user to click where it goes (a placement.Placement), or None
+        self.placing = None
 
         # the scene as it was when play was last pressed, for restart to go back to; None until play is pressed
         self.__restart_point = None
@@ -52,20 +71,25 @@ class Simulation:
 
     @property
     def simulated_time(self):
-        """In seconds. It only advances while the simulation runs, by the time step in use."""
+        """In seconds. It only advances while the simulation runs."""
         return self.scene.time
 
     # ---- Adding and removing objects -------------------------------------------------------------------------
 
-    @staticmethod
-    def get_mouse_position():
-        # waits for a click in the scene and returns where it was, in screen pixels
-        mouse_clicked = False
-        while not mouse_clicked:
-            for event in pygame.event.get():
-                if event.type == pygame.MOUSEBUTTONDOWN:
-                    mouse_clicked = True
-        return pygame.mouse.get_pos()
+    def start_placing(self, placement):
+        """Wait for the user to click where a new object or cannon goes, instead of any that was already waiting. The
+        simulation can carry on meanwhile: the simulator page handles the click, or Esc to cancel."""
+        self.placing = placement
+
+    def place_at(self, position):
+        """Add the object or cannon that is waiting, where the user clicked, in screen pixels."""
+        placement, self.placing = self.placing, None
+        placement.add(position)
+
+    def cancel_placing(self):
+        """Forget the object or cannon that is waiting, and return a short message saying so."""
+        kind, self.placing = self.placing.kind, None
+        return f"Cancelled: the {kind} wasn't added"
 
     def add_object(self, object_data, resolved):
         """Add the ball or block from the add-object form, record it for undo, and return it.
@@ -161,6 +185,23 @@ class Simulation:
         advances with it."""
         self.scene.step(self.DT)
 
+    def advance_frame(self, record_sample=None):
+        """Advance the physics by one frame, 1/FPS seconds (less in slow motion), in as many time steps as that takes.
+        The simulator page calls this once a frame while the simulation runs. When a frame isn't a whole number of
+        steps, the time left over is carried into the next one, so the simulation runs at the same speed at any frame
+        rate. Slow motion takes the same steps over more frames, so it doesn't change the results.
+
+        record_sample is called with no arguments each time a sample is due for the graph, with the scene as it is at
+        that moment. The first is due before anything has moved."""
+        self.__time_owed += self.speed / self.FPS
+        # the small allowance stops rounding error from putting off a step that is due
+        steps = int(self.__time_owed / self.DT + 1e-6)
+        for _ in range(steps):
+            if record_sample is not None and round(self.simulated_time / self.DT) % STEPS_PER_SAMPLE == 0:
+                record_sample()
+            self.step()
+        self.__time_owed -= steps * self.DT
+
     def save_restart_point(self):
         """Remember the scene as it is now, for restart to go back to. The simulator page calls this when play is
         pressed."""
@@ -172,6 +213,7 @@ class Simulation:
         in place. Until play has been pressed nothing has run, so there is nothing to go back to."""
         if self.__restart_point is not None:
             self.scene.restore(self.__restart_point)
+            self.__time_owed = 0.0
 
     # ---- Undo and redo -----------------------------------------------------------------------------------------
 
@@ -199,15 +241,24 @@ class Simulation:
         velocity (m/s), and its kinetic and gravitational potential energy (J)."""
         return {name: round(value, 2) for name, value in self.scene.measurements(obj).items()}
 
-    # ---- Frame rate --------------------------------------------------------------------------------------------
+    # ---- Frame rate and speed ----------------------------------------------------------------------------------
 
     def change_fps(self, fps):
-        """Run at fps frames a second, stepping the physics by 1/fps seconds each frame."""
+        """Redraw the screen fps times a second. The physics keeps its own time step, so its results don't change."""
         self.FPS = fps
-        self.DT = 1 / self.FPS
 
     def set_to_default_fps(self):
         self.change_fps(DEFAULT_FPS)
+
+    @property
+    def speed_name(self):
+        """The speed as the simulator shows it, such as "1/4"."""
+        return SPEEDS[self.speed]
+
+    def change_to_next_speed(self):
+        """Go to the next slower speed, or from the slowest back to normal."""
+        speeds = list(SPEEDS)
+        self.speed = speeds[(speeds.index(self.speed) + 1) % len(speeds)]
 
     # ---- Saving and opening projects ---------------------------------------------------------------------------
 

@@ -26,6 +26,6 @@ def in_metres(screen_position):
 
 
 def step(sim, seconds):
-    """Run the simulation for this long, a time step at a time, as the simulator page does while it runs."""
+    """Run the simulation for this long, a time step at a time."""
     for _ in range(round(seconds / sim.DT)):
         sim.step()

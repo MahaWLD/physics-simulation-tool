@@ -38,9 +38,18 @@ def test_boundaries_surround_the_scene(scene):
     bounds = {b.name: b.shape.cache_bb() for b in scene.boundaries}
     assert list(bounds) == ["Platform", "Ceiling", "Left wall", "Right wall"]
     ground = bounds["Platform"]
-    assert (ground.left, ground.bottom, ground.right, ground.top) == pytest.approx((0, 0, 32, 5))
-    assert bounds["Ceiling"].bottom == pytest.approx(17.95) and bounds["Ceiling"].top == pytest.approx(18.05)
-    assert bounds["Left wall"].left == pytest.approx(-0.05) and bounds["Right wall"].right == pytest.approx(32.05)
+    # the sides that face into the scene; out of sight, each carries on well past the scene's edges every other way
+    assert ground.top == pytest.approx(5)
+    assert bounds["Ceiling"].bottom == pytest.approx(17.95)
+    assert bounds["Left wall"].right == pytest.approx(0.05) and bounds["Right wall"].left == pytest.approx(31.95)
+    for name, inner_side in (("Platform", "top"), ("Ceiling", "bottom"), ("Left wall", "right"), ("Right wall", "left")):
+        outer = {"left": bounds[name].left < -30, "bottom": bounds[name].bottom < -30,
+                 "right": bounds[name].right > 62, "top": bounds[name].top > 48}
+        del outer[inner_side]
+        assert all(outer.values()), name
+    # their positions and sizes are those of the parts at the scene's edges
+    assert [(b.position, b.size) for b in scene.boundaries] == [((16, 2.5), (32, 5)), ((16, 18), (32, 0.1)),
+                                                                ((0, 9), (0.1, 18)), ((32, 9), (0.1, 18))]
     assert scene.ground is scene.boundaries[0]
     assert scene.ground_top == GROUND_HEIGHT == 5.0
     assert all((b.elasticity, b.friction) == (0.5, 0.5) for b in scene.boundaries)
@@ -368,7 +377,7 @@ def test_objects_outside_the_scene_are_removed_and_returned(scene):
 def test_a_projectile_that_leaves_the_scene_stays_mapped_to_its_cannon(scene):
     cannon = scene.add_cannon(16)
     projectile = scene.projectile_of(cannon)
-    projectile.body.position = (40, 10)  # as if it had tunnelled through a wall
+    projectile.body.position = (40, 10)
     assert scene.remove_objects_outside() == [projectile]
     assert scene.cannon_projectile_mapping[cannon] is projectile
 

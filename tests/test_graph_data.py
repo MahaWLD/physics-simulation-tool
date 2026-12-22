@@ -45,9 +45,51 @@ def plot(page, name, variable="Height"):
     graph_input.plot_button.click()
 
 
+def record(page, sim, fps, seconds):
+    """Run the simulator at a frame rate for this long, with a thrown ball's graph shown, and return its samples."""
+    ball = sim.add_object(ball_data(position=(400, 300), initial_velocity_x=3, initial_velocity_y=4), resolved=True)
+    plot(page, ball.name)
+    sim.change_fps(fps)
+    sim.resume = True
+    run_frames(page, round(seconds * fps))
+    return page.object_data[ball.name]
+
+
+@pytest.mark.parametrize("fps", [10, 35, 60, 100])
+def test_samples_are_a_fixed_time_apart_at_any_frame_rate(page, sim, fps):
+    samples = record(page, sim, fps, seconds=1)
+    assert [sample["Time"] for sample in samples] == [round(0.02 * i, 2) for i in range(50)]
+
+
+def test_samples_are_the_same_at_any_frame_rate(page, sim, make_sim):
+    from Pages.simulator_page import SimulatorPage
+
+    slow = record(page, sim, 10, seconds=1)
+    other = make_sim()
+    fast = record(SimulatorPage(other), other, 100, seconds=1)
+    assert slow == fast
+
+
+def test_each_sample_is_measured_at_its_own_time(page, sim):
+    samples = record(page, sim, 60, seconds=0.5)
+    assert samples[0]["Vertical velocity"] == 4     # the first is the ball as it was when play was pressed
+    for sample in samples:
+        assert sample["Vertical velocity"] == pytest.approx(4 - 9.8 * sample["Time"], abs=0.006)    # v = u - gt
+
+
+def test_pausing_leaves_no_gap_or_repeat_in_the_samples(page, sim):
+    samples = record(page, sim, 60, seconds=0.25)
+    sim.resume = False
+    run_frames(page, 5)     # nothing is recorded while paused
+    sim.resume = True
+    run_frames(page, 15)
+    assert [sample["Time"] for sample in samples] == [round(0.02 * i, 2) for i in range(25)]
+
+
 def test_the_graph_carries_on_when_undo_puts_its_object_back(page, sim):
     ball = sim.add_object(ball_data(position=(400, 300)), resolved=True)
     plot(page, ball.name)
+    sim.change_fps(50)      # one sample a frame
     sim.resume = True
     run_frames(page, 3)
 
@@ -58,12 +100,14 @@ def test_the_graph_carries_on_when_undo_puts_its_object_back(page, sim):
     sim.undo_action()       # a new object with the same name
     run_frames(page, 2)
     assert list(page.object_data) == [ball.name]
-    assert len(page.object_data[ball.name]) == 5
+    # the time shows when it was out of the scene
+    assert [sample["Time"] for sample in page.object_data[ball.name]] == [0, 0.02, 0.04, 0.1, 0.12]
 
 
-def test_csv_rows_are_named_after_the_object(page, sim, tmp_path, monkeypatch):
+def test_csv_rows_have_the_object_and_the_time(page, sim, tmp_path, monkeypatch):
     ball = sim.add_object(ball_data(position=(400, 300)), resolved=True)
     plot(page, ball.name)
+    sim.change_fps(50)      # one sample a frame
     sim.resume = True
     run_frames(page, 2)
 
@@ -72,7 +116,8 @@ def test_csv_rows_are_named_after_the_object(page, sim, tmp_path, monkeypatch):
     with open(tmp_path / "object_data.csv", newline="") as file:
         rows = list(csv.DictReader(file))
     assert [row["Object"] for row in rows] == [ball.name, ball.name]
-    assert list(rows[0]) == ["Object", "Height", "Velocity", "Vertical velocity", "Horizontal velocity",
+    assert [float(row["Time"]) for row in rows] == [0, 0.02]    # simulated seconds
+    assert list(rows[0]) == ["Object", "Time", "Height", "Velocity", "Vertical velocity", "Horizontal velocity",
                              "Kinetic energy", "Gravitational potential energy"]
 
 

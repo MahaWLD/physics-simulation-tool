@@ -248,6 +248,70 @@ def test_turning_by_whole_turns_keeps_every_pixel():
                pygame.image.tobytes(image, "RGBA")
 
 
+def visible(image):
+    """The image's pixels that aren't fully transparent, as a mask."""
+    return pygame.mask.from_surface(image, 0)
+
+
+def holes(image):
+    """The sizes, in pixels, of the transparent areas that are enclosed by visible pixels."""
+    clear = visible(image)
+    clear.invert()
+    inside = image.get_rect().inflate(-2, -2)
+    return [area.count() for area in clear.connected_components()
+            if all(inside.contains(rect) for rect in area.get_bounding_rects())]    # not open to the image's edge
+
+
+TURNS = [1, 10, 30, 45, 60, 80, 135, 200, 330]
+
+
+@pytest.mark.parametrize("angle", TURNS)
+def test_the_turned_cannon_has_no_holes_in_it(angle):
+    image = pygame.image.load(scene_drawing.CANNON_IMAGE_PATH)
+    assert holes(image) == []
+    assert holes(rotate_with_rotation_matrix(image, angle)) == []
+
+
+@pytest.mark.parametrize("angle", TURNS)
+def test_the_turned_cannon_is_as_big_as_the_level_one(angle):
+    image = pygame.image.load(scene_drawing.CANNON_IMAGE_PATH)
+    turned_image = rotate_with_rotation_matrix(image, angle)
+    assert turned_image.get_size() == image.get_size()
+    # not exactly: turned edges fall between pixels
+    assert visible(turned_image).count() == pytest.approx(visible(image).count(), rel=0.01)
+
+
+def test_a_turned_solid_shape_is_solid():
+    image = pygame.Surface((101, 101), pygame.SRCALPHA)
+    pygame.draw.circle(image, RED, (50, 50), 40)
+    turned_image = rotate_with_rotation_matrix(image, 33)
+    middle = [turned_image.get_at((x, y)) for x in range(25, 76) for y in range(25, 76)]  # well inside the circle
+    assert all(colour == RED for colour in middle)
+
+
+@pytest.mark.parametrize("angle, centre", [(30, (84.6, 30)), (120, (30, 15.4)), (-45, (78.3, 78.3))])
+def test_a_shape_turns_anticlockwise_by_the_angle(angle, centre):
+    image = pygame.Surface((101, 101), pygame.SRCALPHA)
+    pygame.draw.circle(image, RED, (90, 50), 5)  # 40 pixels right of the centre
+    x, y = visible(rotate_with_rotation_matrix(image, angle)).centroid()
+    assert (x, y) == pytest.approx(centre, abs=2)
+
+
+def test_see_through_pixels_stay_as_see_through():
+    image = pygame.Surface((41, 41), pygame.SRCALPHA)
+    image.fill((10, 20, 30, 90), (10, 10, 21, 21))
+    turned_image = rotate_with_rotation_matrix(image, 20)
+    assert turned_image.get_at((20, 20)) == (10, 20, 30, 90)
+    assert turned_image.get_at((0, 0)) == (0, 0, 0, 0)
+
+
+def test_turning_does_not_change_the_image_it_is_given():
+    image = pygame.image.load(scene_drawing.CANNON_IMAGE_PATH)
+    before = pygame.image.tobytes(image, "RGBA")
+    rotate_with_rotation_matrix(image, 45)
+    assert pygame.image.tobytes(image, "RGBA") == before
+
+
 # ---- Arrows and labels ----------------------------------------------------------------------------------------
 
 class RecordingSurface(pygame.Surface):

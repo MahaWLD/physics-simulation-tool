@@ -22,6 +22,13 @@ PLANET_GRAVITY = MappingProxyType({"Earth": 9.8, "Moon": 1.6, "Mars": 3.7, "Jupi
 GROUND_HEIGHT = 5.0
 # the ceiling and walls are thin boxes centred on the scene's edges
 BOUNDARY_THICKNESS = 0.1
+# Out of sight, the shapes of the ground, ceiling and walls carry on this much further past the scene's edges. It is
+# more than the size of any object the app can make, so the shortest way out of a boundary is always into the scene.
+BOUNDARY_EXTRA = 40.0
+# How far a step can carry an object into the ground, the ceiling or a wall. However fast it is, it stops there,
+# touching the boundary, and bounces. It is less than the 0.05 m of the ceiling and walls inside the scene, so nothing
+# can pass through them, and a step only gets this far at more than 24 m/s (at 600 steps a second).
+DEEPEST_OVERLAP = 0.04
 BOUNDARY_ELASTICITY = 0.5
 BOUNDARY_FRICTION = 0.5
 
@@ -71,13 +78,15 @@ class Scene:
         self._create_boundaries()
 
     def _create_boundaries(self):
-        width, height, thickness = self._width, self._height, BOUNDARY_THICKNESS
-        # name, centre, size: where the app has always put them, in the same order
-        for name, centre, size in (("Platform", (width / 2, GROUND_HEIGHT / 2), (width, GROUND_HEIGHT)),
-                                   ("Ceiling", (width / 2, height), (width, thickness)),
-                                   ("Left wall", (0.0, height / 2), (thickness, height)),
-                                   ("Right wall", (width, height / 2), (thickness, height))):
-            boundary = Boundary(name, centre, size, BOUNDARY_ELASTICITY, BOUNDARY_FRICTION)
+        width, height, thickness, far = self._width, self._height, BOUNDARY_THICKNESS, BOUNDARY_EXTRA
+        # name, centre, size: where the app has always put them, in the same order. Then how much further each reaches
+        # to the left, down, right and up: every way but into the scene
+        for name, centre, size, extra in (
+                ("Platform", (width / 2, GROUND_HEIGHT / 2), (width, GROUND_HEIGHT), (far, far, far, 0.0)),
+                ("Ceiling", (width / 2, height), (width, thickness), (far, 0.0, far, far)),
+                ("Left wall", (0.0, height / 2), (thickness, height), (far, far, 0.0, far)),
+                ("Right wall", (width, height / 2), (thickness, height), (0.0, far, far, far))):
+            boundary = Boundary(name, centre, size, BOUNDARY_ELASTICITY, BOUNDARY_FRICTION, extra)
             self._space.add(boundary.body, boundary.shape)
             self._boundaries.append(boundary)
 
@@ -194,10 +203,49 @@ class Scene:
         position, velocity = as_vector(position, "position"), as_vector(velocity, "velocity")
         obj.body.position = position
         obj.body.velocity = velocity
-        self._space.add(obj.body, obj.shape)
+        self._add_to_space(obj)
         self._objects.append(obj)
         self._note_name(obj.name)
         return obj
+
+    def _add_to_space(self, obj):
+        """Put a movable object's body and shape in the space, kept from passing through the boundaries."""
+        obj.body.position_func = self._movement_within_boundaries(obj)
+        self._space.add(obj.body, obj.shape)
+
+    def _movement_within_boundaries(self, obj):
+        """The function pymunk calls to move the object on each step, before it looks for shapes that touch.
+
+        On its own pymunk moves an object by its velocity, then sees what it overlaps, so a fast enough object is past a
+        wall before the wall is noticed. Pushing overlapping objects apart can also force one slowly through a wall.
+        Here, a move that would take the object more than DEEPEST_OVERLAP into a boundary stops there instead. pymunk
+        then finds them touching and works out the bounce as usual. An object that is already deeper, because it was
+        placed there, isn't moved any deeper. So an object whose centre is in the scene stays in it."""
+        move = pymunk.Body.update_position
+        shape, reach = obj.shape, obj.reach
+        face = BOUNDARY_THICKNESS / 2
+        # the furthest that the left, right, bottom and top of the object can go
+        furthest_left, furthest_right = face - DEEPEST_OVERLAP, self._width - face + DEEPEST_OVERLAP
+        lowest, highest = GROUND_HEIGHT - DEEPEST_OVERLAP, self._height - face + DEEPEST_OVERLAP
+        # a centre between these can't be too deep whichever way the object is turned, which is quick to check
+        clear_left, clear_right = furthest_left + reach, furthest_right - reach
+        clear_bottom, clear_top = lowest + reach, highest - reach
+
+        def move_within_boundaries(body, dt):
+            old_x, old_y = body.position
+            move(body, dt)
+            x, y = body.position
+            if clear_left <= x <= clear_right and clear_bottom <= y <= clear_top:
+                return
+            box = shape.cache_bb()  # around the object where it is now
+            new_x = max(x, min(old_x, furthest_left + x - box.left))
+            new_x = min(new_x, max(old_x, furthest_right + x - box.right))
+            new_y = max(y, min(old_y, lowest + y - box.bottom))
+            new_y = min(new_y, max(old_y, highest + y - box.top))
+            if new_x != x or new_y != y:
+                body.position = (new_x, new_y)
+
+        return move_within_boundaries
 
     def remove(self, obj):
         """Take a movable object out of the scene. A cannon's projectile stays mapped to its cannon."""
@@ -207,8 +255,8 @@ class Scene:
         self._objects.remove(obj)
 
     def remove_objects_outside(self):
-        """Remove every movable object whose centre is outside the scene, as objects that tunnel through a wall are
-        removed, and return them in a list."""
+        """Remove every movable object whose centre is outside the scene, and return them in a list. Objects can't pass
+        through the boundaries, so this is a safety net: for one that was placed outside, say."""
         outside = [obj for obj in self._objects if not self._contains(obj.body.position)]
         for obj in outside:
             self.remove(obj)
@@ -242,9 +290,7 @@ class Scene:
         """Apply every object's applied force, advance the physics by dt seconds, then advance the time by dt."""
         dt = as_positive(dt, "dt")
         for obj in self._objects:
-            body = obj.body
-            body.force = (0.0, 0.0)
-            body.apply_force_at_world_point(obj.applied_force, body.position)  # at the centre: no turning effect
+            obj.body.force = obj.applied_force  # it acts at the centre, so it has no turning effect
         self._space.step(dt)
         self._time += dt
 
@@ -387,7 +433,7 @@ class Scene:
         if description.name in self._names_in_use():
             raise ValueError(f"the name {description.name!r} is already in use in this scene")
         obj = self._make(description)
-        self._space.add(obj.body, obj.shape)
+        self._add_to_space(obj)
         self._objects.append(obj)
         self._note_name(obj.name)
         return obj
@@ -467,7 +513,7 @@ class Scene:
             if obj.body.space is not None:
                 self._space.remove(obj.body, obj.shape)
         for obj in restored:
-            self._space.add(obj.body, obj.shape)
+            self._add_to_space(obj)
         self._objects = restored
 
     def _update(self, obj, description):

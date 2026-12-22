@@ -1,6 +1,7 @@
 from PyQt5.QtWidgets import QWidget
 from PyQt5 import QtCore, QtGui, QtWidgets
 
+from placement import Placement
 from SimulationTabs.number_input import NumberInput, MASS_LIMITS, ELASTICITY_LIMITS, FRICTION_LIMITS
 
 
@@ -110,8 +111,8 @@ class ObjectTab(QWidget):
 
     def __add_cannon(self):
         self.close()
-        position_x = self.__simulation.get_mouse_position()[0]
-        self.__simulation.add_cannon(position_x)
+        self.__simulation.start_placing(
+            Placement("cannon", lambda position: self.__simulation.add_cannon(position[0])))
 
 
 class AddObjectWindow(QWidget):
@@ -263,8 +264,7 @@ class AddObjectWindow(QWidget):
                 "object": self.__object,
                 "mass": self.mass_spinbox.read(),
                 "elasticity": self.elasticity_spinbox.read(),
-                "friction": self.friction_spinbox.read(),
-                "position": None  # set once the user clicks in the scene
+                "friction": self.friction_spinbox.read()
             }
 
             if self.__object == "ball":
@@ -285,7 +285,12 @@ class AddObjectWindow(QWidget):
 
         self.invalid_label.setText("")
         self.close()
-        data["position"] = self.__simulation.get_mouse_position()
+        # the simulator page calls __add once the user clicks in the scene
+        self.__simulation.start_placing(
+            Placement(self.__object, lambda position: self.__add({**data, "position": position}, resolved),
+                      radius=data.get("radius"), width=data.get("width"), height=data.get("height")))
+
+    def __add(self, data, resolved):
         try:
             self.__simulation.add_object(data, resolved=resolved)
         except Exception as e:  # unexpected: reopen the form with the reason instead of failing silently

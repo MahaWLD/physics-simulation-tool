@@ -241,7 +241,6 @@ def test_opening_a_project_restores_its_frame_rate(make_sim, database):
     loaded = make_sim()
     loaded.load_project("Lab 1")
     assert loaded.FPS == 30
-    assert loaded.DT == pytest.approx(1 / 30)   # the time step follows the frame rate
 
 
 def test_frame_rate_is_restored_for_a_project_with_no_objects(make_sim, database):
@@ -305,7 +304,6 @@ def test_saved_frame_rate_outside_the_slider_is_brought_within_it(app, make_sim,
     loaded = make_sim()
     loaded.load_project("Lab 1")
     assert loaded.FPS == expected
-    assert loaded.DT == pytest.approx(1 / expected)
 
 
 def test_simulator_settings_show_the_opened_projects_frame_rate(app, make_sim, database, monkeypatch):

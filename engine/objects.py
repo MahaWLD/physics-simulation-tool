@@ -7,6 +7,7 @@ plain box. A Cannon has no physics shape, so it is not a SceneObject.
 Objects are made and changed through a Scene, which owns the pymunk space they are added to. Their properties
 here are for reading: position, velocity and the rest come back as plain floats and (x, y) tuples.
 """
+import math
 from abc import ABC, abstractmethod
 
 import pymunk
@@ -75,20 +76,29 @@ class SceneObject(ABC):
 
 
 class Boundary(SceneObject):
-    """The ground, the ceiling or a wall: a box that never moves. Its elasticity and friction can be changed."""
+    """The ground, the ceiling or a wall: a box that never moves. Its elasticity and friction can be changed.
+
+    Its position and size are those of the box at the scene's edge. Its shape can also carry on past the edge, out of
+    sight, so that an object overlapping it is always pushed back into the scene and never out of the far side."""
 
     # kinematic rather than static, as the app has always made them, so collisions behave exactly as before
     _BODY_TYPE = pymunk.Body.KINEMATIC
 
-    def __init__(self, name, position, size, elasticity, friction):
+    def __init__(self, name, position, size, elasticity, friction, extra=(0.0, 0.0, 0.0, 0.0)):
+        """extra: how much further than the box the shape reaches, in metres, to the left, down, right and up."""
         width, height = as_vector(size, "size")
+        self._extra = tuple(as_non_negative(distance, "extra") for distance in extra)
         self._size = (as_positive(width, "width"), as_positive(height, "height"))
         position = as_vector(position, "position")
         super().__init__(name, elasticity, friction)
         self.body.position = position
 
     def create_shape(self, body):
-        return pymunk.Poly.create_box(body, self._size)
+        half_width, half_height = self._size[0] / 2, self._size[1] / 2
+        extra_left, extra_down, extra_right, extra_up = self._extra
+        left, bottom = -half_width - extra_left, -half_height - extra_down
+        right, top = half_width + extra_right, half_height + extra_up
+        return pymunk.Poly(body, [(left, bottom), (right, bottom), (right, top), (left, top)])
 
     @property
     def size(self):
@@ -129,6 +139,11 @@ class MovableObject(SceneObject):
     @abstractmethod
     def bottom_offset(self):
         """How far the object's bottom is below its centre when it is level, in metres."""
+
+    @property
+    @abstractmethod
+    def reach(self):
+        """The distance from the object's centre to the furthest part of its shape, in metres."""
 
     def _resize(self, **dimensions):
         """Give the object new sizes, keeping its mass, elasticity and friction. This makes a new body and shape,
@@ -195,6 +210,10 @@ class Ball(MovableObject):
     def bottom_offset(self):
         return self._radius
 
+    @property
+    def reach(self):
+        return self._radius
+
 
 class Projectile(Ball):
     """The ball a cannon fires. It behaves as a ball; it is its own kind so it is named and described as one."""
@@ -235,6 +254,10 @@ class Block(MovableObject):
     def bottom_offset(self):
         # half the height given, not counting the rounded corners, as the app has always measured it
         return self._height / 2
+
+    @property
+    def reach(self):
+        return math.hypot(self._width, self._height) / 2 + BLOCK_CORNER_RADIUS
 
 
 class Cannon:
