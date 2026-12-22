@@ -5,21 +5,8 @@ An object that was still when play was pressed used to crash restart: its zero v
 import builtins
 
 import pytest
-from PyQt5.QtWidgets import QApplication
 
 from helpers import ball_data, block_data
-
-
-@pytest.fixture
-def app():
-    return QApplication.instance() or QApplication([])  # the page is a Qt widget
-
-
-@pytest.fixture
-def page(app, sim):
-    from Pages.simulator_page import SimulatorPage
-
-    return SimulatorPage(sim)
 
 
 def press(page, button):

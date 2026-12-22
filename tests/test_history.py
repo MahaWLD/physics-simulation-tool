@@ -572,7 +572,7 @@ def test_undo_and_redo_print_nothing(scene, history, capsys):
 
 NOT_ALLOWED = {
     "pygame", "PyQt5", "mysql", "database",  # drawing, windows and storage
-    "simulation", "pygameUI", "passwords", "main", "Pages", "SimulationTabs", "UI",
+    "simulation", "passwords", "main", "Pages", "SimulationTabs", "UI",
 }
 
 

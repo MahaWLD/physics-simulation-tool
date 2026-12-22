@@ -1,39 +1,21 @@
 """The speed button slows the simulation down on screen without changing its results: each frame covers less simulated
 time, in the same time steps."""
-import pygame
 import pytest
-from PyQt5.QtWidgets import QApplication
 
-from helpers import ball_data
+from helpers import ball_data, run_frames
 
 SPEEDS = [(0, "1x", 1), (1, "1/2x", 2), (2, "1/4x", 4), (3, "1/10x", 10)]  # presses, the button's text, times slower
 
 
-@pytest.fixture
-def page(sim, monkeypatch):
-    from Pages.simulator_page import SimulatorPage
-
-    app = QApplication.instance() or QApplication([])  # noqa: F841  (the page is a Qt widget)
-    monkeypatch.setattr(pygame.time, "set_timer", lambda *args, **kwargs: None)
-    monkeypatch.setattr(pygame, "quit", lambda: None)  # run() calls this on exit; other tests share the display
-    page = SimulatorPage(sim)
-    yield page
-    for window in QApplication.topLevelWidgets():
-        window.close()
-
-
 def press_speed_button(page, times=1):
-    button = page.speed_button
-    position = button.pos[0] + button.width // 2, button.pos[1] + button.height // 2
     for _ in range(times):
-        pygame.event.clear()
-        pygame.event.post(pygame.event.Event(pygame.MOUSEBUTTONDOWN, button=1, pos=position))
-        pygame.event.post(pygame.event.Event(pygame.QUIT))  # the loop finishes the current frame, then stops
-        page.run()
+        page.speed_button.click()
+    run_frames(page)
 
 
 def status(page):
-    return page.status_label.get_text()
+    run_frames(page)
+    return page.status_label.text()
 
 
 def run(sim, frames, samples):
@@ -46,11 +28,12 @@ def run(sim, frames, samples):
 
 
 def test_the_button_goes_through_the_speeds_and_back_to_normal(page, sim):
+    run_frames(page)
     for _, text, times_slower in SPEEDS:
-        assert page.speed_button.text == f"Speed: {text}"
+        assert page.speed_button.text() == f"Speed: {text}"
         assert sim.speed == pytest.approx(1 / times_slower)
         press_speed_button(page)
-    assert page.speed_button.text == "Speed: 1x"
+    assert page.speed_button.text() == "Speed: 1x"
     assert sim.speed == 1
 
 
@@ -107,11 +90,6 @@ def test_restart_keeps_the_speed_and_a_new_simulation_starts_at_normal_speed(pag
     press_speed_button(page, 3)
     sim.save_restart_point()    # as pressing play does
     sim.advance_frame()
-    page._SimulatorPage__restart()
-    assert sim.speed == pytest.approx(0.1) and page.speed_button.text == "Speed: 1/10x"
+    page.restart_button.click()
+    assert sim.speed == pytest.approx(0.1) and page.speed_button.text() == "Speed: 1/10x"
     assert make_sim().speed == 1
-
-
-def test_the_speed_buttons_longest_text_fits_it(page):
-    for _, text, _ in SPEEDS:
-        assert page.speed_button.font.size(f"Speed: {text}")[0] <= page.speed_button.width - 10

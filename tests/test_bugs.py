@@ -50,16 +50,13 @@ def test_ball_keeps_entered_mass(sim, mass):
     step(sim, 0.1)  # pressing play must not crash
 
 
-def test_csv_export(sim, tmp_path, monkeypatch):
-    from Pages.simulator_page import SimulatorPage
-
+def test_csv_export(page, sim, tmp_path, monkeypatch):
     sim.add_object(ball_data(), resolved=True)
     ball = sim.objects[-1]
-    page = SimulatorPage.__new__(SimulatorPage)  # the export only needs the recorded data
-    page.object_data = {ball.name: [sim.get_graph_data(ball), sim.get_graph_data(ball)]}
+    page.graph_panel.object_data = {ball.name: [sim.get_graph_data(ball), sim.get_graph_data(ball)]}
 
     monkeypatch.chdir(tmp_path)
-    page._SimulatorPage__save_as_csv()
+    page.graph_panel.save_as_csv()
 
     rows = (tmp_path / "object_data.csv").read_text().splitlines()
     assert len(rows) == 3  # header + one row per sample

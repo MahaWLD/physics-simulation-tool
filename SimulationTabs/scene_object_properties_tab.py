@@ -1,20 +1,38 @@
 import math
 
-from PyQt5.QtWidgets import QWidget
-from PyQt5 import QtCore, QtGui, QtWidgets
+from PyQt5 import QtCore, QtWidgets
 
 from engine import Cannon
+from SimulationTabs.diagram import Diagram
 from SimulationTabs.number_input import NumberInput, MASS_LIMITS, ELASTICITY_LIMITS, FRICTION_LIMITS
+from SimulationTabs.panel import Panel
+from theme import set_role
 
 
-class SceneObjectProperties(QWidget):
+def _labelled(text, field):
+    """A label for a field, which is also the field's name for screen readers unless it has one."""
+    label = QtWidgets.QLabel(f"{text}:")
+    label.setBuddy(field)
+    if not field.accessibleName():
+        field.setAccessibleName(text)
+    return label
+
+
+def _heading(text):
+    label = QtWidgets.QLabel(text)
+    set_role(label, "heading")
+    return label
+
+
+class SceneObjectProperties(Panel):
+    panel_title = "Properties"
+
     def __init__(self, simulation):
         super().__init__()
-        self.__WIDTH, self.__HEIGHT = 330, 590
         self.__simulation = simulation
         self.__shown_values = {}  # what each property box was last set to (see __edit_properties)
         self.__shown_gravity = None  # likewise for the gravitational acceleration box
-        self.__initIU()
+        self.__initUI()
         self.__update_object_combobox()
 
         # objects come and go while the panel is open (added, deleted, undone, or off the screen), so compare
@@ -25,211 +43,144 @@ class SceneObjectProperties(QWidget):
 
     def showEvent(self, event):
         super().showEvent(event)
-        self.__show_scene_gravity()  # it may have changed while the panel was closed
+        self.__show_scene_gravity()  # it may have changed while the panel was hidden
         self.__refresh_list_if_scene_changed()
         self.__list_refresh_timer.start()
 
-    def closeEvent(self, event):
+    def hideEvent(self, event):
+        # closed, or covered by another panel such as the one for applying a force
         self.__list_refresh_timer.stop()
-        super().closeEvent(event)
+        super().hideEvent(event)
 
-    def __initIU(self):
-        self.setGeometry(100, 100, self.__WIDTH, self.__HEIGHT)
-        self.setWindowTitle("Properties")
+    def __initUI(self):
+        layout = QtWidgets.QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(14)
+        layout.addWidget(self.__make_scene_section())
+        layout.addWidget(self.__make_object_section())
 
-        self.groupBox = QtWidgets.QGroupBox(self)
-        self.groupBox.setGeometry(QtCore.QRect(16, 16, 298, 146))
-        self.groupBox.setStyleSheet("background-color:#7bb2e3")
+        # Tab moves through everything from top to bottom
+        in_order = [self.gravitational_acceleration_spinbox, *self.__planet_buttons.values(),
+                    self.object_selected_combobox, self.velocity_vectors_checkbox, self.force_vectors_checkbox,
+                    self.apply_force_button, self.remove_all_forces_button, *self.__property_spinboxes.values(),
+                    self.confirm_edits_button, self.delete_object_button]
+        for before, after in zip(in_order, in_order[1:]):
+            self.setTabOrder(before, after)
 
-        self.scene_properties_label = QtWidgets.QLabel(self.groupBox)
-        self.scene_properties_label.setGeometry(QtCore.QRect(0, 0, 298, 38))
-        font = QtGui.QFont()
-        font.setPointSize(12)
-        font.setBold(True)
-        font.setWeight(75)
-        self.scene_properties_label.setFont(font)
-        self.scene_properties_label.setAlignment(QtCore.Qt.AlignCenter)
+        self.__show_scene_gravity()
+        self.__button_actions()
 
-        # the label is too long to share a line with its box, so the box goes underneath
-        self.gravitational_acceleration_label = QtWidgets.QLabel(self.groupBox)
-        self.gravitational_acceleration_label.setGeometry(QtCore.QRect(12, 38, 274, 22))
-        font = QtGui.QFont()
-        font.setPointSize(12)
-        self.gravitational_acceleration_label.setFont(font)
-
-        self.gravitational_acceleration_spinbox = QtWidgets.QDoubleSpinBox(self.groupBox)
-        self.gravitational_acceleration_spinbox.setGeometry(QtCore.QRect(12, 63, 124, 24))
-        font = QtGui.QFont()
-        font.setPointSize(10)
-        self.gravitational_acceleration_spinbox.setFont(font)
-        self.gravitational_acceleration_spinbox.setStyleSheet("background-color: #d1dbe3")
+    def __make_scene_section(self):
+        self.gravitational_acceleration_spinbox = QtWidgets.QDoubleSpinBox()
         self.gravitational_acceleration_spinbox.setRange(0, 100)  # Jupiter's is 23.1 m/s²
         self.gravitational_acceleration_spinbox.setDecimals(2)
         self.gravitational_acceleration_spinbox.setSingleStep(0.1)
         self.gravitational_acceleration_spinbox.setSuffix(" m/s²")
+        self.gravitational_acceleration_label = _labelled("Gravitational acceleration",
+                                                          self.gravitational_acceleration_spinbox)
 
-        self.earth_gravitational_acceleration_button = QtWidgets.QPushButton(self.groupBox)
-        self.earth_gravitational_acceleration_button.setGeometry(QtCore.QRect(12, 99, 64, 31))
-        self.earth_gravitational_acceleration_button.setStyleSheet("background-color: rgb(96, 220, 137);")
-
-        self.moon_gravitational_acceleration_button = QtWidgets.QPushButton(self.groupBox)
-        self.moon_gravitational_acceleration_button.setGeometry(QtCore.QRect(82, 99, 64, 31))
-        self.moon_gravitational_acceleration_button.setStyleSheet("background-color: white")
-
-        self.mars_gravitational_acceleration_button = QtWidgets.QPushButton(self.groupBox)
-        self.mars_gravitational_acceleration_button.setGeometry(QtCore.QRect(152, 99, 64, 31))
-        self.mars_gravitational_acceleration_button.setStyleSheet("background-color: white")
-
-        self.jupiter_gravitational_acceleration_button = QtWidgets.QPushButton(self.groupBox)
-        self.jupiter_gravitational_acceleration_button.setGeometry(QtCore.QRect(222, 99, 64, 31))
-        self.jupiter_gravitational_acceleration_button.setStyleSheet("background-color: white")
-
+        self.earth_gravitational_acceleration_button = QtWidgets.QPushButton("Earth")
+        self.moon_gravitational_acceleration_button = QtWidgets.QPushButton("Moon")
+        self.mars_gravitational_acceleration_button = QtWidgets.QPushButton("Mars")
+        self.jupiter_gravitational_acceleration_button = QtWidgets.QPushButton("Jupiter")
         self.__planet_buttons = {
             "Earth": self.earth_gravitational_acceleration_button,
             "Moon": self.moon_gravitational_acceleration_button,
             "Mars": self.mars_gravitational_acceleration_button,
             "Jupiter": self.jupiter_gravitational_acceleration_button
         }
+        planets = QtWidgets.QHBoxLayout()
+        planets.setSpacing(6)
+        for planet, button in self.__planet_buttons.items():
+            button.setToolTip(f"{planet}: {self.__simulation.get_gravitational_acceleration(planet):g} m/s²")
+            planets.addWidget(button, 1)
 
-        self.groupBox_2 = QtWidgets.QGroupBox(self)
-        self.groupBox_2.setGeometry(QtCore.QRect(16, 166, 298, 408))
-        self.groupBox_2.setStyleSheet("background-color:#7bb2e3")
+        self.scene_section = QtWidgets.QWidget()
+        grid = self.__make_grid(self.scene_section)
+        grid.addWidget(_heading("Scene"), 0, 0, 1, 2)
+        grid.addWidget(self.gravitational_acceleration_label, 1, 0)
+        grid.addWidget(self.gravitational_acceleration_spinbox, 1, 1)
+        grid.addLayout(planets, 2, 0, 1, 2)
+        return self.scene_section
 
-        self.object_properties_label = QtWidgets.QLabel(self.groupBox_2)
-        self.object_properties_label.setGeometry(QtCore.QRect(0, 0, 298, 40))
-        font = QtGui.QFont()
-        font.setPointSize(12)
-        font.setBold(True)
-        font.setWeight(75)
-        self.object_properties_label.setFont(font)
-        self.object_properties_label.setAlignment(QtCore.Qt.AlignCenter)
+    def __make_object_section(self):
+        self.object_selected_combobox = QtWidgets.QComboBox()
+        self.object_selected_label = _labelled("Object selected", self.object_selected_combobox)
 
-        self.object_selected_label = QtWidgets.QLabel(self.groupBox_2)
-        self.object_selected_label.setGeometry(QtCore.QRect(12, 44, 136, 22))
-        font = QtGui.QFont()
-        font.setPointSize(12)
-        self.object_selected_label.setFont(font)
+        self.velocity_vectors_checkbox = QtWidgets.QCheckBox("Velocity arrows")
+        self.force_vectors_checkbox = QtWidgets.QCheckBox("Force arrows")
+        arrows = QtWidgets.QHBoxLayout()
+        arrows.setSpacing(6)
+        arrows.addWidget(self.velocity_vectors_checkbox, 1)
+        arrows.addWidget(self.force_vectors_checkbox, 1)
 
-        self.object_selected_combobox = QtWidgets.QComboBox(self.groupBox_2)
-        self.object_selected_combobox.setGeometry(QtCore.QRect(150, 43, 136, 24))
-        self.object_selected_combobox.setStyleSheet("background-color: #d1dbe3")
+        self.apply_force_button = QtWidgets.QPushButton("Apply force…")
+        self.remove_all_forces_button = QtWidgets.QPushButton("Remove all forces")
+        forces = QtWidgets.QHBoxLayout()
+        forces.setSpacing(6)
+        forces.addWidget(self.apply_force_button, 1)
+        forces.addWidget(self.remove_all_forces_button, 1)
 
-        self.velocity_vectors_checkbox = QtWidgets.QCheckBox(self.groupBox_2)
-        self.velocity_vectors_checkbox.setGeometry(QtCore.QRect(12, 78, 220, 22))
-        font = QtGui.QFont()
-        font.setPointSize(12)
-        self.velocity_vectors_checkbox.setFont(font)
-
-        self.force_vectors_checkbox = QtWidgets.QCheckBox(self.groupBox_2)
-        self.force_vectors_checkbox.setGeometry(QtCore.QRect(12, 104, 220, 22))
-        font = QtGui.QFont()
-        font.setPointSize(12)
-        self.force_vectors_checkbox.setFont(font)
-
-        self.apply_force_button = QtWidgets.QPushButton(self.groupBox_2)
-        self.apply_force_button.setGeometry(QtCore.QRect(48, 136, 201, 25))
-        self.apply_force_button.setStyleSheet("background-color:rgb(111, 212, 255)")
-
-        self.remove_all_forces_button = QtWidgets.QPushButton(self.groupBox_2)
-        self.remove_all_forces_button.setGeometry(QtCore.QRect(48, 168, 201, 25))
-        self.remove_all_forces_button.setStyleSheet("background-color:rgb(111, 212, 255)")
-
-        self.mass_label = QtWidgets.QLabel(self.groupBox_2)
-        self.mass_label.setGeometry(QtCore.QRect(12, 208, 136, 22))
-        font = QtGui.QFont()
-        font.setPointSize(12)
-        self.mass_label.setFont(font)
-
-        self.mass_spinbox = QtWidgets.QDoubleSpinBox(self.groupBox_2)
-        self.mass_spinbox.setGeometry(QtCore.QRect(150, 207, 136, 24))
-        font = QtGui.QFont()
-        font.setPointSize(10)
-        self.mass_spinbox.setFont(font)
-        self.mass_spinbox.setStyleSheet("background-color: #d1dbe3")
-        # the same limits as the add-object form, so the panel can show any mass the form creates
-        self.mass_spinbox.setDecimals(MASS_LIMITS.decimals)
-        self.mass_spinbox.setRange(MASS_LIMITS.minimum, MASS_LIMITS.maximum)
-        self.mass_spinbox.setSingleStep(0.1)
+        # the same limits as the add-object form, so the panel can show any value the form creates. Elasticity and
+        # friction are ratios, so they have no unit
+        self.mass_spinbox = self.__make_property_box(MASS_LIMITS, 0.1)
         self.mass_spinbox.setSuffix(" kg")
-
-        self.elasticity_label = QtWidgets.QLabel(self.groupBox_2)
-        self.elasticity_label.setGeometry(QtCore.QRect(12, 238, 136, 22))
-        font = QtGui.QFont()
-        font.setPointSize(12)
-        self.elasticity_label.setFont(font)
-
-        self.elasticity_spinbox = QtWidgets.QDoubleSpinBox(self.groupBox_2)
-        self.elasticity_spinbox.setGeometry(QtCore.QRect(150, 237, 136, 24))
-        font = QtGui.QFont()
-        font.setPointSize(10)
-        self.elasticity_spinbox.setFont(font)
-        self.elasticity_spinbox.setStyleSheet("background-color: #d1dbe3")
-        # a ratio, so no unit; the same limits as the add-object form
-        self.elasticity_spinbox.setDecimals(ELASTICITY_LIMITS.decimals)
-        self.elasticity_spinbox.setRange(ELASTICITY_LIMITS.minimum, ELASTICITY_LIMITS.maximum)
-        self.elasticity_spinbox.setSingleStep(0.05)
-
-        self.friction_label = QtWidgets.QLabel(self.groupBox_2)
-        self.friction_label.setGeometry(QtCore.QRect(12, 268, 136, 22))
-        font = QtGui.QFont()
-        font.setPointSize(12)
-        self.friction_label.setFont(font)
-
-        self.friction_spinbox = QtWidgets.QDoubleSpinBox(self.groupBox_2)
-        self.friction_spinbox.setGeometry(QtCore.QRect(150, 267, 136, 24))
-        font = QtGui.QFont()
-        font.setPointSize(10)
-        self.friction_spinbox.setFont(font)
-        self.friction_spinbox.setStyleSheet("background-color: #d1dbe3")
-        # a ratio, so no unit; the same limits as the add-object form
-        self.friction_spinbox.setDecimals(FRICTION_LIMITS.decimals)
-        self.friction_spinbox.setRange(FRICTION_LIMITS.minimum, FRICTION_LIMITS.maximum)
-        self.friction_spinbox.setSingleStep(0.05)
-
+        self.mass_label = _labelled("Mass", self.mass_spinbox)
+        self.elasticity_spinbox = self.__make_property_box(ELASTICITY_LIMITS, 0.05)
+        self.elasticity_label = _labelled("Elasticity", self.elasticity_spinbox)
+        self.friction_spinbox = self.__make_property_box(FRICTION_LIMITS, 0.05)
+        self.friction_label = _labelled("Friction", self.friction_spinbox)
         self.__property_spinboxes = {
             "mass": self.mass_spinbox,
             "elasticity": self.elasticity_spinbox,
             "friction": self.friction_spinbox
         }
 
-        self.confirm_edits_button = QtWidgets.QPushButton(self.groupBox_2)
-        self.confirm_edits_button.setGeometry(QtCore.QRect(48, 304, 201, 25))
-        self.confirm_edits_button.setStyleSheet("background-color:rgb(111, 212, 255)")
-
-        self.delete_object_button = QtWidgets.QPushButton(self.groupBox_2)
-        self.delete_object_button.setGeometry(QtCore.QRect(48, 338, 201, 25))
-        self.delete_object_button.setStyleSheet("background-color:rgb(255, 40, 40)")
+        self.confirm_edits_button = QtWidgets.QPushButton("Apply changes")
+        self.confirm_edits_button.setToolTip("Give the object the mass, elasticity and friction above")
+        self.delete_object_button = QtWidgets.QPushButton("Delete object")
+        set_role(self.delete_object_button, "danger")
+        actions = QtWidgets.QHBoxLayout()
+        actions.setSpacing(6)
+        actions.addWidget(self.confirm_edits_button, 1)
+        actions.addWidget(self.delete_object_button, 1)
 
         # short messages, e.g. when the selected object is no longer in the scene
-        self.status_label = QtWidgets.QLabel(self.groupBox_2)
-        self.status_label.setGeometry(QtCore.QRect(8, 368, 282, 34))
-        font = QtGui.QFont()
-        font.setPointSize(10)
-        self.status_label.setFont(font)
-        self.status_label.setAlignment(QtCore.Qt.AlignCenter)
-        self.status_label.setWordWrap(True)  # room for two lines, for objects with long names
+        self.status_label = QtWidgets.QLabel()
+        self.status_label.setWordWrap(True)
 
-        self.scene_properties_label.setText("Scene properties")
-        self.gravitational_acceleration_label.setText("Gravitational acceleration:")
-        self.earth_gravitational_acceleration_button.setText("Earth")
-        self.moon_gravitational_acceleration_button.setText("Moon")
-        self.mars_gravitational_acceleration_button.setText("Mars")
-        self.jupiter_gravitational_acceleration_button.setText("Jupiter")
-        self.object_properties_label.setText("Object properties")
-        self.mass_label.setText("Mass:")
-        self.object_selected_label.setText("Object selected:")
-        self.velocity_vectors_checkbox.setText("Velocity vectors")
-        self.force_vectors_checkbox.setText("Force vectors")
-        self.apply_force_button.setText("Apply force")
-        self.remove_all_forces_button.setText("Remove all forces")
-        self.elasticity_label.setText("Elasticity:")
-        self.friction_label.setText("Friction:")
-        self.confirm_edits_button.setText("Confirm edits")
-        self.delete_object_button.setText("Delete object")
+        self.object_section = QtWidgets.QWidget()
+        grid = self.__make_grid(self.object_section)
+        grid.addWidget(_heading("Object"), 0, 0, 1, 2)
+        grid.addWidget(self.object_selected_label, 1, 0)
+        grid.addWidget(self.object_selected_combobox, 1, 1)
+        grid.addLayout(arrows, 2, 0, 1, 2)
+        grid.addLayout(forces, 3, 0, 1, 2)
+        for row, (label, box) in enumerate(((self.mass_label, self.mass_spinbox),
+                                            (self.elasticity_label, self.elasticity_spinbox),
+                                            (self.friction_label, self.friction_spinbox)), start=4):
+            grid.addWidget(label, row, 0)
+            grid.addWidget(box, row, 1)
+        grid.addLayout(actions, 7, 0, 1, 2)
+        grid.addWidget(self.status_label, 8, 0, 1, 2)
+        return self.object_section
 
-        self.__show_scene_gravity()
+    @staticmethod
+    def __make_grid(section):
+        # labels on the left and what they name on the right, which takes the rest of the width
+        grid = QtWidgets.QGridLayout(section)
+        grid.setContentsMargins(0, 0, 0, 0)
+        grid.setVerticalSpacing(8)
+        grid.setColumnStretch(1, 1)
+        return grid
 
-        self.__button_actions()
+    @staticmethod
+    def __make_property_box(limits, step):
+        box = QtWidgets.QDoubleSpinBox()
+        box.setDecimals(limits.decimals)
+        box.setRange(limits.minimum, limits.maximum)
+        box.setSingleStep(step)
+        return box
 
     def __button_actions(self):
         for button in self.__planet_buttons.values():
@@ -237,7 +188,7 @@ class SceneObjectProperties(QWidget):
 
         self.object_selected_combobox.currentIndexChanged.connect(self.__display_properties)
         self.confirm_edits_button.clicked.connect(self.__edit_properties)
-        self.apply_force_button.clicked.connect(self.__show_apply_force_window)
+        self.apply_force_button.clicked.connect(self.__open_apply_force)
         self.remove_all_forces_button.clicked.connect(self.__remove_all_forces)
         self.delete_object_button.clicked.connect(self.__delete_object_selected)
 
@@ -248,6 +199,10 @@ class SceneObjectProperties(QWidget):
 
         self.gravitational_acceleration_spinbox.textChanged.connect(self.__edit_properties)
         self.gravitational_acceleration_spinbox.valueChanged.connect(self.__highlight_planet_button)
+
+    def __say(self, text, role="hint"):
+        self.status_label.setText(text)
+        set_role(self.status_label, role)
 
     def __show_scene_gravity(self):
         # show the gravity the scene is using. Signals are blocked because setting the box would otherwise run
@@ -264,7 +219,7 @@ class SceneObjectProperties(QWidget):
         shown = self.gravitational_acceleration_spinbox.value()
         for planet, button in self.__planet_buttons.items():
             matches = math.isclose(shown, self.__simulation.get_gravitational_acceleration(planet), abs_tol=1e-9)
-            button.setStyleSheet("background-color: rgb(96, 220, 137);" if matches else "background-color: white")
+            set_role(button, "chosen" if matches else None)
 
     def __edit_gravitational_acceleration(self):
         planet = next(name for name, button in self.__planet_buttons.items() if button == self.sender())
@@ -284,7 +239,7 @@ class SceneObjectProperties(QWidget):
             return obj
         name = self.object_selected_combobox.currentText()
         self.__update_object_combobox()
-        self.status_label.setText(f"{name} is no longer in the scene" if name else "Select an object first")
+        self.__say(f"{name} is no longer in the scene" if name else "Select an object first", "error")
         return None
 
     @staticmethod
@@ -298,7 +253,7 @@ class SceneObjectProperties(QWidget):
 
     def __display_properties(self):
         obj = self.__find_object_selected()
-        self.status_label.setText("")
+        self.__say("")
 
         # show this object's settings without running the checkboxes' actions
         for checkbox, setting in ((self.velocity_vectors_checkbox, "show_velocity_vectors"),
@@ -319,19 +274,12 @@ class SceneObjectProperties(QWidget):
         for name, spinbox in self.__property_spinboxes.items():
             self.__show_value(spinbox, values[name])
         self.__shown_values = {name: spinbox.value() for name, spinbox in self.__property_spinboxes.items()}
+        self.confirm_edits_button.setEnabled(any(value is not None for value in values.values()))
 
-        if obj in self.__simulation.objects:
-            self.apply_force_button.setEnabled(True)
-            self.remove_all_forces_button.setEnabled(True)
-            self.delete_object_button.setEnabled(True)
-            self.velocity_vectors_checkbox.setEnabled(True)
-            self.force_vectors_checkbox.setEnabled(True)
-        else:
-            self.apply_force_button.setEnabled(False)
-            self.remove_all_forces_button.setEnabled(False)
-            self.delete_object_button.setEnabled(False)
-            self.velocity_vectors_checkbox.setEnabled(False)
-            self.force_vectors_checkbox.setEnabled(False)
+        movable = obj in self.__simulation.objects  # a ball, block or projectile, not a boundary or a cannon
+        for widget in (self.apply_force_button, self.remove_all_forces_button, self.delete_object_button,
+                       self.velocity_vectors_checkbox, self.force_vectors_checkbox):
+            widget.setEnabled(movable)
 
     def __edit_properties(self):
         # like the property boxes below, the gravity box shows the scene's value rounded and kept within its
@@ -375,7 +323,7 @@ class SceneObjectProperties(QWidget):
         selected = self.object_selected_combobox.currentText()
         self.__update_object_combobox()
         if selected and self.object_selected_combobox.currentText() != selected:
-            self.status_label.setText(f"{selected} is no longer in the scene")
+            self.__say(f"{selected} is no longer in the scene", "error")
 
     def __update_object_combobox(self):
         # keep the selection while its object is in the scene, without showing its properties again, so values
@@ -396,6 +344,7 @@ class SceneObjectProperties(QWidget):
             return
         self.__simulation.delete_object(object_selected)
         self.__update_object_combobox()  # take the deleted object out of the list
+        self.__say(f"Deleted {object_selected.name}")
 
     # the checkboxes set the object's setting to match, rather than toggling it, so the two can't drift apart
     def __show_hide_velocity_vectors(self):
@@ -408,12 +357,12 @@ class SceneObjectProperties(QWidget):
         if obj is not None:
             obj.show_force_vectors = self.force_vectors_checkbox.isChecked()
 
-    def __show_apply_force_window(self):
+    def __open_apply_force(self):
         obj = self.__object_in_scene()
         if obj is None:
             return
         self.apply_force_window = ForceInput(self.__simulation, obj.name)
-        self.apply_force_window.show()
+        self.opened.emit(self.apply_force_window)
 
     def __remove_all_forces(self):
         obj = self.__object_in_scene()
@@ -422,112 +371,82 @@ class SceneObjectProperties(QWidget):
         self.__simulation.remove_all_forces(obj)
 
 
-class ForceInput(QWidget):
+class ForceInput(Panel):
+    panel_title = "Apply force"
+
     def __init__(self, simulation, object_name):
         super().__init__()
-        self.__WIDTH, self.__HEIGHT = 486, 232  # room for two lines of error message under the tabs
         self.__simulation = simulation
-        # the object is found by its name when Done is pressed: by then it may have gone, or undo may have put
+        # the object is found by its name when the button is pressed: by then it may have gone, or undo may have put
         # back a new object with the same name
         self.__object_name = object_name
         self.__initUI()
 
-    @staticmethod
-    def __label(parent, text, geometry):
-        label = QtWidgets.QLabel(text, parent)
-        label.setGeometry(geometry)
-        font = QtGui.QFont()
-        font.setPointSize(12)
-        label.setFont(font)
-        return label
-
-    @staticmethod
-    def __done_button(parent):
-        button = QtWidgets.QPushButton("Done", parent)
-        button.setGeometry(QtCore.QRect(362, 10, 85, 31))
-        font = QtGui.QFont()
-        font.setPointSize(14)
-        button.setFont(font)
-        button.setStyleSheet("background-color: rgb(96, 220, 137);")
-        return button
-
     def __initUI(self):
-        self.resize(self.__WIDTH, self.__HEIGHT)
-        self.setWindowTitle("Apply force")
-        self.setStyleSheet("background-color: #d1dbe3")
+        self.apply_force_label = _heading(f"Force on {self.__object_name}")
+        self.apply_force_label.setWordWrap(True)
 
-        self.apply_force_label = QtWidgets.QLabel(self)
-        self.apply_force_label.setGeometry(QtCore.QRect(10, 14, 466, 30))
-        font = QtGui.QFont()
-        font.setPointSize(16)
-        font.setBold(True)
-        font.setWeight(75)
-        self.apply_force_label.setFont(font)
-        self.apply_force_label.setAlignment(QtCore.Qt.AlignCenter)
-
-        self.tabWidget = QtWidgets.QTabWidget(self)
-        self.tabWidget.setGeometry(QtCore.QRect(13, 50, 460, 125))
-
-        # forces in newtons with up and right positive; up to 10 000 N, which holds up 1000 kg (the heaviest
-        # object) on Earth, and applying a force again adds to it
-        self.tab = QtWidgets.QWidget()
-
-        self.x_label = self.__label(self.tab, "Horizontal (N):", QtCore.QRect(15, 10, 125, 30))
-        self.y_label = self.__label(self.tab, "Vertical (N):", QtCore.QRect(15, 50, 125, 30))
-
-        self.positive_direction_image = QtWidgets.QLabel(self.tab)
-        self.positive_direction_image.setGeometry(QtCore.QRect(148, 10, 70, 70))
-        self.positive_direction_image.setPixmap(QtGui.QPixmap("Images/Simulator/Positive direction.png"))
-        self.positive_direction_image.setScaledContents(True)
-
-        self.x_spinbox = NumberInput(self.tab, "Horizontal force", "N", -10000, 10000, value=0, step=10)
-        self.x_spinbox.setGeometry(QtCore.QRect(228, 10, 120, 30))
-        self.y_spinbox = NumberInput(self.tab, "Vertical force", "N", -10000, 10000, value=0, step=10)
-        self.y_spinbox.setGeometry(QtCore.QRect(228, 50, 120, 30))
-
-        self.done_button = self.__done_button(self.tab)
-
-        self.tabWidget.addTab(self.tab, "Horizontal and vertical")
+        # forces in newtons with up and right positive; up to 10 000 N, which holds up 1000 kg on Earth, and applying
+        # a force again adds to it
+        self.x_spinbox = NumberInput(None, "Horizontal force", "N", -10000, 10000, value=0, step=10)
+        self.x_label = _labelled("Horizontal (N)", self.x_spinbox)
+        self.y_spinbox = NumberInput(None, "Vertical force", "N", -10000, 10000, value=0, step=10)
+        self.y_label = _labelled("Vertical (N)", self.y_spinbox)
+        self.positive_direction_image = Diagram("Images/Simulator/Positive direction.png", 80,
+                                                 "Up and right are positive")
 
         # the angle is anticlockwise from the positive horizontal
-        self.tab_2 = QtWidgets.QWidget()
+        self.force_spinbox = NumberInput(None, "Force", "N", 0, 10000, value=0, step=10)
+        self.force_label = _labelled("Force (N)", self.force_spinbox)
+        self.angle_spinbox = NumberInput(None, "Angle", "°", -360, 360, value=0, step=5)
+        self.angle_label = _labelled("Angle (°)", self.angle_spinbox)
+        self.angle_image = Diagram("Images/Simulator/Angle.png", 100,
+                                    "Angles are measured anticlockwise from the right")
 
-        self.force_label = self.__label(self.tab_2, "Force (N):", QtCore.QRect(15, 10, 115, 30))
-        self.angle_label = self.__label(self.tab_2, "Angle (°):", QtCore.QRect(15, 50, 115, 30))
-
-        self.angle_image = QtWidgets.QLabel(self.tab_2)
-        self.angle_image.setGeometry(QtCore.QRect(138, 20, 77, 45))
-        self.angle_image.setPixmap(QtGui.QPixmap("Images/Simulator/Angle.png"))
-        self.angle_image.setScaledContents(True)
-
-        self.force_spinbox = NumberInput(self.tab_2, "Force", "N", 0, 10000, value=0, step=10)
-        self.force_spinbox.setGeometry(QtCore.QRect(228, 10, 120, 30))
-        self.angle_spinbox = NumberInput(self.tab_2, "Angle", "°", -360, 360, value=0, step=5)
-        self.angle_spinbox.setGeometry(QtCore.QRect(228, 50, 120, 30))
-
-        self.done_button_2 = self.__done_button(self.tab_2)
-
+        self.tabWidget = QtWidgets.QTabWidget()
+        self.tab = self.__make_tab(((self.x_label, self.x_spinbox), (self.y_label, self.y_spinbox)),
+                                   self.positive_direction_image)
+        self.tabWidget.addTab(self.tab, "Horizontal and vertical")
+        self.tab_2 = self.__make_tab(((self.force_label, self.force_spinbox), (self.angle_label, self.angle_spinbox)),
+                                     self.angle_image)
         self.tabWidget.addTab(self.tab_2, "At an angle")
 
-        self.invalid_label = QtWidgets.QLabel(self)  # shows what is wrong with the input, if anything
-        self.invalid_label.setGeometry(QtCore.QRect(13, 180, 460, 44))
-        font = QtGui.QFont()
-        font.setPointSize(11)
-        self.invalid_label.setFont(font)
-        self.invalid_label.setStyleSheet("color: red")
+        self.done_button = QtWidgets.QPushButton("Apply force")
+        set_role(self.done_button, "primary")
+
+        self.invalid_label = QtWidgets.QLabel()  # shows what is wrong with the input, if anything
         self.invalid_label.setWordWrap(True)
+        set_role(self.invalid_label, "error")
 
-        self.apply_force_label.setText("Apply force")
+        layout = QtWidgets.QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(10)
+        for widget in (self.apply_force_label, self.tabWidget, self.done_button, self.invalid_label):
+            layout.addWidget(widget)
 
-        self.__button_actions()
+        boxes = (self.x_spinbox, self.y_spinbox, self.force_spinbox, self.angle_spinbox)
+        in_order = [self.tabWidget, *boxes, self.done_button]   # Tab skips the boxes on the tab that isn't showing
+        for before, after in zip(in_order, in_order[1:]):
+            self.setTabOrder(before, after)
 
-    def __button_actions(self):
+        self.first_field = self.x_spinbox
         self.done_button.clicked.connect(self.__collect_data)
-        self.done_button_2.clicked.connect(self.__collect_data)
+        for box in boxes:
+            box.lineEdit().returnPressed.connect(self.done_button.click)    # Enter
+
+    @staticmethod
+    def __make_tab(rows, picture):
+        tab = QtWidgets.QWidget()
+        grid = QtWidgets.QGridLayout(tab)
+        grid.setColumnStretch(1, 1)
+        for row, (label, box) in enumerate(rows):
+            grid.addWidget(label, row, 0)
+            grid.addWidget(box, row, 1)
+        grid.addWidget(picture, 0, 2, len(rows), 1, QtCore.Qt.AlignCenter)
+        return tab
 
     def __collect_data(self):
-        button = self.sender()
-        resolved = button == self.done_button  # which tab's Done button was pressed
+        resolved = self.tabWidget.currentWidget() is self.tab   # which way of entering the force is showing
         force_data = {}
 
         try:

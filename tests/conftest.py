@@ -51,6 +51,40 @@ def sim(make_sim):
     return make_sim()
 
 
+@pytest.fixture(scope="session")
+def qt_app():
+    """The Qt application, kept until every test has run: Qt stops Python if a widget is used after it has gone."""
+    from PyQt5.QtWidgets import QApplication
+
+    return QApplication.instance() or QApplication([])
+
+
+@pytest.fixture
+def make_page(make_sim, qt_app):
+    """Return a function that opens the simulator page for a simulation, without showing it, so only the test runs its
+    frames. The scene is shown at its own size."""
+    pages = []
+
+    def make(simulation=None, leave=None):
+        from Pages.simulator_page import SimulatorPage
+
+        page = SimulatorPage(simulation or make_sim(), leave)
+        page.view.resize(1600, 900)
+        pages.append(page)
+        return page
+
+    yield make
+    for page in pages:
+        page.close()
+        page.deleteLater()
+
+
+@pytest.fixture
+def page(make_page, sim):
+    """The simulator page for the sim fixture."""
+    return make_page(sim)
+
+
 class FakeCursor:
     """Stands in for the MySQL cursor used by save/load. Stores saved objects and returns them on load."""
 

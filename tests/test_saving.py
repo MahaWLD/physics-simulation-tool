@@ -210,18 +210,16 @@ def test_a_cannon_keeps_its_position_and_angle_through_save_and_open(make_sim, d
     assert loaded.scene.projectile_of(opened).position[0] == 16    # with its projectile in its barrel
 
 
-def test_the_projectile_motion_model_can_be_saved(app, make_sim, database, window, monkeypatch):
-    import pygame
+def test_the_projectile_motion_model_can_be_saved(app, make_sim, database, monkeypatch):
     import Pages.prebuilt_models_page
 
     opened = []
-    monkeypatch.setattr(pygame.display, "set_mode", lambda *args, **kwargs: window)
-    monkeypatch.setattr(Pages.prebuilt_models_page, "SimulatorPage",
-                        lambda simulation: type("Simulator", (), {"run": lambda self: opened.append(simulation)})())
+    monkeypatch.setattr(Pages.prebuilt_models_page, "open_simulator", lambda stack, sim: opened.append(sim))
     monkeypatch.chdir(PROJECT_ROOT)
     page = Pages.prebuilt_models_page.PrebuiltModelsPage(QtWidgets.QStackedWidget(), "tester")
     page.model_list.itemClicked.emit(page.model_list.item(0))   # "Projectile Motion"
     (model,) = opened
+    assert not model.has_unsaved_changes    # leaving it as it came doesn't ask about saving
 
     model.save_as_project("Projectile Motion")  # its cannon's picture starts left of the screen
 
@@ -306,18 +304,14 @@ def test_saved_frame_rate_outside_the_slider_is_brought_within_it(app, make_sim,
     assert loaded.FPS == expected
 
 
-def test_simulator_settings_show_the_opened_projects_frame_rate(app, make_sim, database, monkeypatch):
-    import pygame
-    from Pages.simulator_page import SimulatorPage
-
+def test_simulator_settings_show_the_opened_projects_frame_rate(app, make_sim, make_page, database):
     sim = make_sim()
     sim.change_fps(30)
     sim.save_as_project("Lab 1")
     loaded = make_sim()
     loaded.load_project("Lab 1")
 
-    monkeypatch.setattr(pygame.time, "set_timer", lambda *args, **kwargs: None)
-    settings = SimulatorPage(loaded).settings_window
+    settings = make_page(loaded).settings_window
     settings.show()
     try:
         assert settings.fps_label.text() == "FPS: 30"
@@ -333,8 +327,8 @@ def test_simulator_settings_show_the_opened_projects_frame_rate(app, make_sim, d
 # ---- Save window --------------------------------------------------------------------------
 
 @pytest.fixture
-def app():
-    return QtWidgets.QApplication.instance() or QtWidgets.QApplication([])
+def app(qt_app):
+    return qt_app
 
 
 @pytest.fixture
@@ -394,6 +388,7 @@ def test_pressing_enter_in_the_name_box_saves(app, sim, database, dialogs):
     assert saved_projects(database) == [("Lab 1", "tester")]
     assert not window.isVisible()
 
+
 def test_simulator_shows_the_confirmation_in_its_message_bar(app, sim, database, dialogs):
     from SimulationTabs.save_project_tab import SaveProject
 
@@ -406,6 +401,49 @@ def test_simulator_shows_the_confirmation_in_its_message_bar(app, sim, database,
     assert shown == ["Saved 'Lab 1'"]
     assert dialogs.information == []    # no box to click OK on
     assert not window.isVisible()
+
+
+def test_panel_has_closed_before_the_simulator_is_told(page, sim, database, dialogs):
+    # saving on the way out of the simulator goes on to leave it, which deletes the page and everything in it
+    showing = []
+    page.show_save_panel(then=lambda: showing.append(page.side_panel.panel))
+    panel = page.side_panel.panel
+    panel.project_name_input.setText("Lab 1")
+    click_save(panel)
+
+    assert saved_projects(database) == [("Lab 1", "tester")]
+    assert showing == [None]
+
+
+def test_saving_while_leaving_can_delete_the_page_straight_away(page, sim, database, dialogs, monkeypatch):
+    import sys
+    from PyQt5 import sip
+
+    errors = []     # Qt passes errors raised while handling a click here, rather than to the test
+    monkeypatch.setattr(sys, "excepthook", lambda kind, error, traceback: errors.append(error))
+    page.show_save_panel(then=lambda: sip.delete(page.side_panel))
+    panel = page.side_panel.panel
+    panel.project_name_input.setText("Lab 1")
+    click_save(panel)
+    assert saved_projects(database) == [("Lab 1", "tester")]
+    assert errors == []
+
+
+def test_name_box_starts_with_the_projects_name_selected(app, sim, database, dialogs):
+    from SimulationTabs.save_project_tab import SaveProject
+
+    sim.save_as_project("Lab 1")
+    window = SaveProject(sim)
+    window.show()
+    assert window.project_name_input.text() == "Lab 1"
+    assert window.project_name_input.selectedText() == "Lab 1"  # so typing replaces it
+
+
+def test_name_box_starts_empty_for_a_new_project(app, sim, database):
+    from SimulationTabs.save_project_tab import SaveProject
+
+    assert SaveProject(sim).project_name_input.text() == ""
+
 
 def test_existing_name_asks_before_replacing(app, sim, database, dialogs):
     sim.save_as_project("Lab 1")
@@ -489,21 +527,42 @@ def test_name_is_saved_without_surrounding_spaces(app, sim, database, dialogs):
 
 @pytest.fixture
 def stack(app):
-    return QtWidgets.QStackedWidget()
+    """The main window, with nothing in the places of the login page and main menu."""
+    from main import MainWindow
+
+    stack = MainWindow()
+    for _ in range(2):
+        stack.addWidget(QtWidgets.QWidget())
+    stack.setCurrentIndex(1)
+    stack.show()
+    yield stack
+    stack.hide()    # rather than close it, which can ask about unsaved changes
+    stack.deleteLater()
 
 
 def open_saved_projects_page(stack, monkeypatch, username="tester"):
     from Pages.saved_projects_page import SavedProjectsPage
 
     monkeypatch.chdir(PROJECT_ROOT)
-    return SavedProjectsPage(stack, username)
+    page = SavedProjectsPage(stack, username)
+    stack.addWidget(page)
+    stack.setCurrentWidget(page)
+    return page
+
+
+def listed(page):
+    return [page.project_list.item(i).text() for i in range(page.project_list.count())]
+
+
+def open_project(page, row=0):
+    page.project_list.itemClicked.emit(page.project_list.item(row))
 
 
 def test_saved_projects_are_listed(make_sim, database, stack, monkeypatch):
     make_sim().save_as_project("Lab 1")
     page = open_saved_projects_page(stack, monkeypatch)
 
-    assert [page.project_list.item(i).text() for i in range(page.project_list.count())] == ["Lab 1"]
+    assert listed(page) == ["Lab 1"]
     assert page.message_label.text() == ""
     # the message sits over the list, so clicks must go through it to the list
     clicked = page.childAt(page.project_list.geometry().center())
@@ -524,57 +583,80 @@ def test_error_listing_projects_is_shown_on_the_page(database, stack, monkeypatc
     assert "Lost connection to MySQL server" in page.message_label.text()
 
 
-@pytest.fixture
-def simulator_window(window, monkeypatch):
-    """Opening a project creates the simulator's pygame window: use the test window, and keep it open."""
-    import pygame
-
-    closed = []
-    monkeypatch.setattr(pygame.display, "set_mode", lambda *args, **kwargs: window)
-    monkeypatch.setattr(pygame.display, "quit", lambda: closed.append(True))
-    return closed
-
-
-def test_opening_a_project_starts_the_simulator_with_it(make_sim, database, stack, dialogs, simulator_window,
-                                                        monkeypatch):
-    import Pages.saved_projects_page
+def test_opening_a_project_shows_it_in_the_simulator(make_sim, database, stack, dialogs, monkeypatch):
+    from Pages.simulator_page import SimulatorPage
 
     sim = make_sim()
     sim.add_object(ball_data(), resolved=True)
     sim.save_as_project("Lab 1")
-    started = []
-    monkeypatch.setattr(Pages.saved_projects_page, "SimulatorPage",
-                        lambda simulation: type("Simulator", (), {"run": lambda self: started.append(simulation)})())
-
     page = open_saved_projects_page(stack, monkeypatch)
-    stack.addWidget(page)
-    stack.show()
-    page.project_list.itemClicked.emit(page.project_list.item(0))
+    open_project(page)
 
-    assert len(started) == 1
-    assert len(user_objects(started[0])) == 1
-    assert not stack.isVisible()
-    assert dialogs.warnings == [] and simulator_window == []
+    simulator = stack.currentWidget()
+    assert isinstance(simulator, SimulatorPage) and stack.isVisible()
+    opened = simulator._SimulatorPage__simulation
+    assert opened.project_name == "Lab 1" and len(user_objects(opened)) == 1
+    assert dialogs.warnings == []
+
+    simulator.menu_button.click()   # nothing has been changed, so it doesn't ask
+    assert dialogs.questions == []
+    assert stack.currentIndex() == 1 and stack.indexOf(simulator) == -1
 
 
-def test_error_opening_a_project_is_shown_and_the_page_stays(make_sim, database, stack, dialogs, simulator_window,
-                                                             monkeypatch):
-    import Pages.saved_projects_page
-
+def test_error_opening_a_project_is_shown_and_the_page_stays(make_sim, database, stack, dialogs, monkeypatch):
     make_sim().save_as_project("Lab 1")
-    started = []
-    monkeypatch.setattr(Pages.saved_projects_page, "SimulatorPage", lambda simulation: started.append(simulation))
-
     page = open_saved_projects_page(stack, monkeypatch)
-    stack.addWidget(page)
-    stack.show()
     database.fail_on = "FROM OBJECTS"
-    page.project_list.itemClicked.emit(page.project_list.item(0))
+    open_project(page)
 
-    assert started == []
-    assert stack.isVisible()
-    assert simulator_window == [True]   # the empty simulator window is closed again
+    assert stack.currentWidget() is page and stack.count() == 3     # no simulator page was added
     assert len(dialogs.warnings) == 1
     title, text = dialogs.warnings[0]
     assert title == "Couldn't open project"
     assert "Couldn't open 'Lab 1'" in text and "Lost connection to MySQL server" in text
+
+    database.fail_on = None
+    open_project(page)      # trying again works
+    assert stack.count() == 4 and stack.currentWidget() is not page
+
+
+def save_in_panel(simulator, name):
+    panel = simulator.side_panel.panel
+    panel.project_name_input.setText(name)
+    click_save(panel)
+
+
+def test_project_saved_on_the_way_out_is_listed(make_sim, database, stack, dialogs, monkeypatch):
+    make_sim().save_as_project("Lab 1")
+    page = open_saved_projects_page(stack, monkeypatch)
+    open_project(page)
+    simulator = stack.currentWidget()
+    simulator._SimulatorPage__simulation.add_object(ball_data(), resolved=True)
+
+    dialogs.answer = "Save"
+    simulator.menu_button.click()
+    assert stack.currentWidget() is simulator   # until it is saved
+    save_in_panel(simulator, "Lab 2")
+    assert stack.currentIndex() == 1 and stack.indexOf(simulator) == -1
+
+    stack.setCurrentWidget(page)
+    assert listed(page) == ["Lab 1", "Lab 2"]
+    assert len(saved_object_names(database, "Lab 2")) == 1
+
+
+def test_closing_the_window_can_save_first(make_sim, database, stack, dialogs, monkeypatch):
+    make_sim().save_as_project("Lab 1")
+    open_project(open_saved_projects_page(stack, monkeypatch))
+    simulator = stack.currentWidget()
+    simulator._SimulatorPage__simulation.add_object(ball_data(), resolved=True)
+
+    dialogs.answer = "Cancel"
+    assert not stack.close()
+    assert stack.isVisible() and stack.currentWidget() is simulator
+
+    dialogs.answer = "Save"
+    assert not stack.close()    # it stays open until the project is saved
+    assert stack.isVisible()
+    save_in_panel(simulator, "Lab 2")
+    assert not stack.isVisible()
+    assert saved_projects(database) == [("Lab 1", "tester"), ("Lab 2", "tester")]

@@ -16,8 +16,6 @@ class LoginPage(Page):
         self.__initUI()
 
     def __initUI(self):
-        super()._initUI()
-
         self.title = QtWidgets.QLabel(self)
         self.title.setGeometry(QtCore.QRect(0, 180, 1601, 51))
         font = QtGui.QFont()
@@ -55,6 +53,11 @@ class LoginPage(Page):
         self.title.setText("Who\'s using Physics Simulation Tool?")
         self.guest_mode_button.setText("Guest Mode")
         self.sign_in_label.setText("Sign in")
+
+        self._add_background_text(self.title)
+        # the picture and words lie on top of the button, so let clicks on them through
+        for label in (self.new_user_icon, self.sign_in_label):
+            label.setAttribute(QtCore.Qt.WA_TransparentForMouseEvents)
 
         self.__button_actions()
 

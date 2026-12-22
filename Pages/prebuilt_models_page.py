@@ -2,10 +2,7 @@ from Pages.page import Page
 
 from PyQt5 import QtCore, QtGui, QtWidgets
 
-import pygame
-
-from simulation import Simulation
-from Pages.simulator_page import SimulatorPage
+from Pages.simulator_page import new_simulation, open_simulator
 
 
 class PrebuiltModelsPage(Page):
@@ -16,8 +13,6 @@ class PrebuiltModelsPage(Page):
         self.__initUI()
 
     def __initUI(self):
-        super()._initUI()
-
         self.model_list = QtWidgets.QListWidget(self)
         self.model_list.setGeometry(QtCore.QRect(400, 280, 811, 301))
         font = QtGui.QFont()
@@ -47,6 +42,7 @@ class PrebuiltModelsPage(Page):
         item = self.model_list.item(0)
         item.setText("Projectile Motion")
 
+        self._add_background_text(self.title)
         self.__button_actions()
 
     def __button_actions(self):
@@ -55,15 +51,10 @@ class PrebuiltModelsPage(Page):
 
     def __open_prebuilt_simulation(self, model):
         model = model.text()
-        self.__stack.close()
-        WIDTH, HEIGHT = 1600, 900
-        window = pygame.display.set_mode((WIDTH, HEIGHT))
-
-        # instance of the Simulation class
-        simulation = Simulation(WIDTH, HEIGHT, window, self.__username)
+        simulation = new_simulation(self.__username)
         if model == "Projectile Motion":
             position_x = 150
             simulation.add_cannon(position_x)
+        simulation.has_unsaved_changes = False  # the model as it comes isn't the user's work
 
-        simulator_page = SimulatorPage(simulation)
-        simulator_page.run()
+        open_simulator(self.__stack, simulation)

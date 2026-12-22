@@ -1,11 +1,13 @@
-"""The app always uses its own light colours, even when the system (e.g. macOS dark mode) is dark.
+"""The app always uses its own colours, even when the system (e.g. macOS dark mode) is dark.
 
-The windows were designed light, and many set only some colours (a white input box but not its text
-colour), so a dark system palette made typed text white on white.
+Pages outside the simulator were designed light, and many set only some colours (a white input box but not its text
+colour), so a dark system palette made typed text white on white. The simulator has a light and a dark theme of its own.
 """
 import pytest
 from PyQt5.QtGui import QColor, QPalette
-from PyQt5.QtWidgets import QApplication
+from PyQt5.QtWidgets import QApplication, QVBoxLayout, QWidget
+
+from theme import DARK, LIGHT, style_sheet
 
 
 @pytest.fixture
@@ -47,17 +49,24 @@ def test_light_colours_replace_a_dark_system_palette(app):
         assert is_dark(palette.color(text))
 
 
-def test_typed_text_is_dark_in_the_white_input_boxes(app, sim):
+@pytest.mark.parametrize("theme", [LIGHT, DARK], ids=["light", "dark"])
+def test_typed_text_stands_out_from_its_box_in_both_themes(app, sim, theme):
     from main import use_light_colours
     from SimulationTabs.object_tab import AddObjectWindow
-    from SimulationTabs.save_project_tab import SaveProject
 
     app.setPalette(dark_palette())
     use_light_colours(app)
 
-    form, save_window = AddObjectWindow("ball", sim), SaveProject(sim)
-    for box in (form.mass_spinbox, save_window.project_name_input):
-        assert is_dark(box.palette().color(QPalette.Text))
-    form.close()
-    save_window.close()
-
+    page = QWidget()
+    page.setStyleSheet(style_sheet(theme))
+    form = AddObjectWindow("ball", sim)
+    QVBoxLayout(page).addWidget(form)
+    page.show()
+    app.processEvents()
+    for box in (form.mass_spinbox, form.x_spinbox):
+        text = box.palette().color(QPalette.Text)
+        # beside the number, away from the text, the border and the arrows
+        background = box.grab().toImage().pixelColor(box.width() // 2, box.height() // 2)
+        assert text.name() == theme.text and background.name() == theme.field
+        assert abs(text.lightness() - background.lightness()) > 120
+    page.close()

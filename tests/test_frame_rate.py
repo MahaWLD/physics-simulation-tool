@@ -1,7 +1,5 @@
 """The frame rate sets only how often the screen is redrawn: the physics gives the same results at any frame rate."""
-import pygame
 import pytest
-from PyQt5.QtWidgets import QApplication
 
 from helpers import ball_data, block_data
 
@@ -91,15 +89,8 @@ def test_a_fast_ball_does_not_pass_through_a_wall(sim, fps):
     assert all(ball.velocity[0] < 0 for ball in balls)      # they all bounced back
 
 
-def test_each_frame_of_the_simulator_advances_time_by_one_frame(sim, monkeypatch):
-    from Pages.simulator_page import SimulatorPage
-
-    app = QApplication.instance() or QApplication([])  # noqa: F841  (the page is a Qt widget)
-    monkeypatch.setattr(pygame, "quit", lambda: None)   # run() calls this on exit; other tests share the display
-    page = SimulatorPage(sim)
+def test_each_frame_of_the_simulator_advances_time_by_one_frame(page, sim):
     sim.resume = True
     sim.change_fps(10)
-    pygame.event.clear()
-    pygame.event.post(pygame.event.Event(pygame.QUIT))  # the loop finishes the current frame, then stops
-    page.run()
+    page.frame()
     assert sim.simulated_time == pytest.approx(0.1)

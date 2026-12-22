@@ -11,7 +11,6 @@ class StudentProgressPage(Page):
         self.__initUI()
 
     def __initUI(self):
-        super()._initUI()
         self.title = QtWidgets.QLabel(self)
         self.title.setEnabled(True)
         self.title.setGeometry(QtCore.QRect(0, 50, 1601, 171))
@@ -43,14 +42,43 @@ class StudentProgressPage(Page):
         self.question_table.setColumnCount(4)
         self.question_table.setHorizontalHeaderLabels(["Question Number", "Model", "Difficulty Level", "Question"])
 
+        for table in (self.student_results_table, self.question_table):
+            # wide enough for the headings and what's under them, whatever size the text is
+            table.horizontalHeader().setSectionResizeMode(QtWidgets.QHeaderView.ResizeToContents)
+            table.horizontalHeader().setStretchLastSection(True)
+
+        # says why the tables are empty if they couldn't be loaded
+        self.message_label = QtWidgets.QLabel(self)
+        self.message_label.setGeometry(QtCore.QRect(210, 750, 1111, 81))
+        font = QtGui.QFont()
+        font.setPointSize(14)
+        self.message_label.setFont(font)
+        self.message_label.setAlignment(QtCore.Qt.AlignCenter)
+        self.message_label.setWordWrap(True)
+
         self.title.setText("Student Progress")
 
-        self.__populate_question_table()
-        self.__populate_student_results_table()
+        self._add_background_text(self.title, self.message_label)
         self.__button_actions()
 
+    def showEvent(self, event):
+        if not event.spontaneous():     # the user came to the page, rather than bringing back a minimised window
+            self.__load_results()   # including any answers given since the page was last open
+        super().showEvent(event)
+
+    def __load_results(self):
+        self.message_label.setText("")
+        try:
+            self.__populate_question_table()
+            self.__populate_student_results_table()
+        except Exception as error:  # shown rather than raised, which would close the app
+            self.question_table.setRowCount(0)
+            self.student_results_table.setRowCount(0)
+            self.message_label.setText(f"Couldn't load the results. Check that MySQL is running, then go back and open "
+                                       f"this page again.\n\nDetails: {error}")
+
     def __populate_question_table(self):
-        self.question_table.clear()  # clear table
+        self.question_table.clearContents()  # clear table, keeping its headings
         query = "SELECT * FROM Questions"
         cursor.execute(query)
         questions = cursor.fetchall()
@@ -62,7 +90,7 @@ class StudentProgressPage(Page):
                 self.question_table.setItem(i, j, item)
 
     def __populate_student_results_table(self):
-        self.student_results_table.clear()  # clear table
+        self.student_results_table.clearContents()  # clear table, keeping its headings
         query = "SELECT * FROM ProgressTracker"
         cursor.execute(query)
         results = cursor.fetchall()

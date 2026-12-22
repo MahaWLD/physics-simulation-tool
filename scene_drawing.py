@@ -274,6 +274,7 @@ class SceneDrawer:
         self._cannon_image = cannon_image if cannon_image is not None else pygame.image.load(CANNON_IMAGE_PATH)
         self._turned_cannon_images = {}  # angle in degrees -> the cannon image turned to it, for the angles in use
         self._draw_options = _ScreenDrawOptions(transform)
+        self.arrow_edge = None  # a colour for a thin edge around the arrows, to show them up on a dark background
 
     @property
     def transform(self):
@@ -399,12 +400,21 @@ class SceneDrawer:
         """Draw a vector from the centre (in pixels) as its horizontal and vertical components, each with an
         arrowhead if it is big enough to be shown."""
         colour = VECTOR_STYLES[kind][1]
+        ends = [list(centre), list(centre)]
         for axis in (0, 1):
-            end = list(centre)
-            end[axis] += self._arrow_length(kind, vector[axis])
-            pygame.draw.line(surface, colour, centre, end, ARROW_WIDTH)
+            ends[axis][axis] += self._arrow_length(kind, vector[axis])
+
+        if self.arrow_edge is not None:     # under both arrows, so it doesn't cross either
+            for axis in (0, 1):
+                if abs(vector[axis]) > SMALLEST_SHOWN_COMPONENT:
+                    pygame.draw.line(surface, self.arrow_edge, centre, ends[axis], ARROW_WIDTH + 2)
+                    pygame.draw.polygon(surface, self.arrow_edge,
+                                        self._arrowhead_points(ends[axis], axis, vector[axis]), width=4)
+
+        for axis in (0, 1):
+            pygame.draw.line(surface, colour, centre, ends[axis], ARROW_WIDTH)
             if abs(vector[axis]) > SMALLEST_SHOWN_COMPONENT:
-                pygame.draw.polygon(surface, colour, self._arrowhead_points(end, axis, vector[axis]))
+                pygame.draw.polygon(surface, colour, self._arrowhead_points(ends[axis], axis, vector[axis]))
 
     @staticmethod
     def _arrow_length(kind, value):

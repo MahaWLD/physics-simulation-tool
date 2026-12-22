@@ -1,22 +1,23 @@
-from PyQt5.QtWidgets import QWidget
-from PyQt5 import QtCore, QtGui, QtWidgets
+import mysql.connector
+from PyQt5 import QtCore, QtWidgets
 
 from SimulationTabs.InteractiveMode.question_tree import QuestionTree
-
+from SimulationTabs.panel import Panel
 from database import cursor, db
+from theme import set_role
 
 
-class InteractiveMode(QWidget):
+class InteractiveMode(Panel):
+    panel_title = "Questions"
+
     def __init__(self, simulation, username):
         super().__init__()
-        self.__WIDTH, self.__HEIGHT = 1200, 212
         self.__simulation = simulation
         self.__username = username
-        self.question_tree = QuestionTree()
         self.current_model = "Projectile"
         self.current_difficulty = "Easy"
-        self.question_node = None
-        self.current_index = 0
+        self.question_node = None   # the question showing, or None
+        self.current_index = 0      # its place among the unanswered questions
 
         self.preset_questions_data = {
             "Projectile": {
@@ -32,136 +33,108 @@ class InteractiveMode(QWidget):
                     "The projectile is launched with a velocity of 15 m/s with an angle of 80° to the positive "
                     "horizontal, what is the maximum height it reaches in m to 2 d.p.?": 11.12,
                     "The projectile is launched with a velocity of 10 m/s with an angle of 60° to the positive "
-                    "horizontal, what is its range of flight in m to 2 d.p.?": 8.49
+                    "horizontal, what is its range of flight in m to 2 d.p.?": 8.83
                 }
             }
         }
 
-        # load the question tree from the file
-        self.question_tree = QuestionTree.load_tree("question_tree.bin")
-        if self.question_tree.root is None:
-            # build the question tree if it is not loaded from the file
-            self.question_tree.build_question_tree(self.preset_questions_data)
-            # save the question tree to a file
-            self.question_tree.save_tree("question_tree.bin")
+        self.question_tree = self.__load_questions()
 
         # self.__insert_preset_questions()  # run once to insert preset questions into the database
         self.__initUI()
         self.__display_question(self.current_model, self.current_difficulty)
 
+    def __load_questions(self):
+        try:
+            tree = QuestionTree.load_tree("question_tree.bin")
+        except Exception:   # missing or damaged: unpickling a damaged file can raise almost any error
+            tree = QuestionTree()
+        if tree.root is None:
+            tree.build_question_tree(self.preset_questions_data)
+        return tree
+
     def __initUI(self):
-        self.setGeometry(300, 800, self.__WIDTH, self.__HEIGHT)
-        self.setWindowTitle("Interactive Mode")
-        self.setStyleSheet("background-color: #d1dbe3")
+        model_label = QtWidgets.QLabel("Model")
+        self.comboBox = QtWidgets.QComboBox()
+        self.comboBox.setAccessibleName("Model")
+        self.comboBox.addItems(["Projectile", "Other"])
+        model_label.setBuddy(self.comboBox)
 
-        self.title = QtWidgets.QLabel(self)
-        self.title.setGeometry(QtCore.QRect(0, 20, 1201, 31))
-        font = QtGui.QFont()
-        font.setPointSize(16)
-        self.title.setFont(font)
-        self.title.setAlignment(QtCore.Qt.AlignCenter)
+        self.easy_button = QtWidgets.QPushButton("Easy")
+        self.intermediate_button = QtWidgets.QPushButton("Intermediate")
+        self.difficult_button = QtWidgets.QPushButton("Difficult")
+        self.__difficulty_buttons = QtWidgets.QButtonGroup(self)
+        self.__difficulty_buttons.setExclusive(False)   # __show_difficulty checks the one in use
+        difficulties = QtWidgets.QHBoxLayout()
+        for button in (self.easy_button, self.intermediate_button, self.difficult_button):
+            button.setCheckable(True)   # so a screen reader says which is in use
+            self.__difficulty_buttons.addButton(button)
+            difficulties.addWidget(button)
 
-        self.question_label = QtWidgets.QLabel(self)
-        self.question_label.setGeometry(QtCore.QRect(0, 60, 1201, 31))
-        font = QtGui.QFont()
-        font.setPointSize(12)
-        self.question_label.setFont(font)
-        self.question_label.setAlignment(QtCore.Qt.AlignCenter)
+        # plain text, so a question such as "Is a < b?" is shown as it was written
+        self.question_label = QtWidgets.QLabel()
+        self.question_label.setTextFormat(QtCore.Qt.PlainText)
+        self.question_label.setWordWrap(True)
+        set_role(self.question_label, "heading")
 
-        self.answer_text_edit = QtWidgets.QLineEdit(self)
-        self.answer_text_edit.setGeometry(QtCore.QRect(460, 107, 281, 41))
-        font = QtGui.QFont()
-        font.setPointSize(16)
-        self.answer_text_edit.setFont(font)
-        self.answer_text_edit.setStyleSheet("background-color: #ffffff")
+        answer_label = QtWidgets.QLabel("Your answer")
+        self.answer_text_edit = QtWidgets.QLineEdit()
+        self.answer_text_edit.setAccessibleName("Your answer")
+        answer_label.setBuddy(self.answer_text_edit)
 
-        self.submit_button = QtWidgets.QPushButton(self)
-        self.submit_button.setGeometry(QtCore.QRect(500, 164, 91, 23))
-        self.submit_button.setStyleSheet("background-color: rgb(96, 220, 137);")
+        self.submit_button = QtWidgets.QPushButton("Submit")
+        set_role(self.submit_button, "primary")
+        self.next_button = QtWidgets.QPushButton("Next question")
+        buttons = QtWidgets.QHBoxLayout()
+        buttons.addWidget(self.submit_button)
+        buttons.addWidget(self.next_button)
 
-        self.next_button = QtWidgets.QPushButton(self)
-        self.next_button.setGeometry(QtCore.QRect(605, 164, 91, 23))
-        self.next_button.setStyleSheet("background-color: #ffffff")
+        self.result_label = QtWidgets.QLabel()
+        set_role(self.result_label, "heading")
+        self.message_label = QtWidgets.QLabel()     # why an answer wasn't recorded
+        self.message_label.setTextFormat(QtCore.Qt.PlainText)
+        self.message_label.setWordWrap(True)
 
-        self.easy_button = QtWidgets.QPushButton(self)
-        self.easy_button.setGeometry(QtCore.QRect(830, 20, 81, 23))
-        self.easy_button.setStyleSheet("background-color: #9ba2a8")
+        layout = QtWidgets.QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.addWidget(model_label)
+        layout.addWidget(self.comboBox)
+        layout.addLayout(difficulties)
+        layout.addSpacing(10)
+        layout.addWidget(self.question_label)
+        layout.addSpacing(10)
+        layout.addWidget(answer_label)
+        layout.addWidget(self.answer_text_edit)
+        layout.addLayout(buttons)
+        layout.addWidget(self.result_label)
+        layout.addWidget(self.message_label)
 
-        self.intermediate_button = QtWidgets.QPushButton(self)
-        self.intermediate_button.setGeometry(QtCore.QRect(910, 20, 81, 23))
-        self.intermediate_button.setStyleSheet("background-color: #ffffff")
-
-        self.difficult_button = QtWidgets.QPushButton(self)
-        self.difficult_button.setGeometry(QtCore.QRect(990, 20, 81, 23))
-        self.difficult_button.setStyleSheet("background-color: #ffffff")
-
-        self.result_label = QtWidgets.QLabel(self)
-        self.result_label.setGeometry(QtCore.QRect(770, 120, 111, 21))
-        font = QtGui.QFont()
-        font.setPointSize(14)
-        self.result_label.setFont(font)
-
-        self.comboBox = QtWidgets.QComboBox(self)
-        self.comboBox.setGeometry(QtCore.QRect(190, 26, 141, 22))
-        font = QtGui.QFont()
-        font.setPointSize(12)
-        self.comboBox.setFont(font)
-        self.comboBox.setStyleSheet("background-color: #ffffff")
-        self.comboBox.addItem("Projectile")
-        self.comboBox.addItem("Other")
-
-        self.title.setText(f"{self.current_model} Questions")
-        self.easy_button.setText("Easy")
-        self.intermediate_button.setText("Intermediate")
-        self.difficult_button.setText("Difficult")
-        self.submit_button.setText("Submit")
-        self.next_button.setText("Next question")
-
+        self.__show_difficulty()
         self.__button_actions()
 
     def __button_actions(self):
-        self.easy_button.clicked.connect(self.__edit_question_difficulty)
-        self.intermediate_button.clicked.connect(self.__edit_question_difficulty)
-        self.difficult_button.clicked.connect(self.__edit_question_difficulty)
-
+        self.__difficulty_buttons.buttonClicked[QtWidgets.QAbstractButton].connect(self.__edit_question_difficulty)
         self.comboBox.currentIndexChanged.connect(self.__edit_model)
-
+        self.answer_text_edit.returnPressed.connect(self.__submit_question)
         self.submit_button.clicked.connect(self.__submit_question)
         self.next_button.clicked.connect(self.__next_question)
 
-    def __edit_question_difficulty(self):
-        button = self.sender()
+    def __show_difficulty(self):
+        for button in self.__difficulty_buttons.buttons():
+            chosen = button.text() == self.current_difficulty
+            button.setChecked(chosen)
+            set_role(button, "chosen" if chosen else None)
 
-        buttons = [
-            self.easy_button,
-            self.intermediate_button,
-            self.difficult_button
-        ]
-
-        # highlight selected difficulty button
-        for i in buttons:
-            if button == i:
-                i.setStyleSheet("background-color: #9ba2a8")
-            else:
-                i.setStyleSheet("background-color: #ffffff")
-
-        # change difficulty, and display question
-        if button == self.easy_button:
-            self.current_difficulty = "Easy"
-            self.__display_question(self.current_model, self.current_difficulty)
-        elif button == self.intermediate_button:
-            self.current_difficulty = "Intermediate"
-            self.__display_question(self.current_model, self.current_difficulty)
-        elif button == self.difficult_button:
-            self.current_difficulty = "Difficult"
-            self.__display_question(self.current_model, self.current_difficulty)
+    def __edit_question_difficulty(self, button):
+        self.current_difficulty = button.text()
+        self.__show_difficulty()
         self.current_index = 0  # start at first question
+        self.__display_question(self.current_model, self.current_difficulty)
 
     def __edit_model(self):
         self.current_model = self.comboBox.currentText()
-        self.title.setText(f"{self.current_model} Questions")
-        self.__display_question(self.current_model, self.current_difficulty)
         self.current_index = 0
+        self.__display_question(self.current_model, self.current_difficulty)
 
     def __insert_preset_questions(self):
         for model, difficulty_levels in self.preset_questions_data.items():
@@ -180,24 +153,31 @@ class InteractiveMode(QWidget):
         db.commit()
 
     def __display_question(self, model, difficulty):
+        # show the unanswered question at current_index, or say why there isn't one
         self.answer_text_edit.clear()
         self.result_label.clear()
+        self.message_label.clear()
 
         question_nodes = self.__get_unanswered_questions(model, difficulty)
-
-        if self.current_index < len(question_nodes):
-            if question_nodes[self.current_index].answered_correctly:
-                self.current_index += 1
-            else:
-                self.question_node = question_nodes[self.current_index]
-                self.question_label.setText(self.question_node.data)
+        if question_nodes:
+            self.question_node = question_nodes[self.current_index]
+            self.question_label.setText(self.question_node.data)
         else:
-            self.question_label.setText("No more questions.")
-            self.current_index = 0
+            self.question_node = None
+            if self.question_tree.get_question(model, difficulty):
+                self.question_label.setText("All questions have been answered correctly!")
+            else:
+                self.question_label.setText("There are no questions here yet. Choose another model or difficulty.")
+
+        for widget in (self.answer_text_edit, self.submit_button, self.next_button):
+            widget.setEnabled(self.question_node is not None)
 
     def __submit_question(self):
+        if self.question_node is None:
+            return  # the panel already says that there is no question to answer
+
         answer = self.answer_text_edit.text()
-        if answer.lower() == self.question_node.answer:
+        if self.question_node.is_correct(answer):
             self.result_label.setText("Correct!")
             self.question_node.answered_correctly = True
             result = 1
@@ -205,10 +185,27 @@ class InteractiveMode(QWidget):
             self.result_label.setText("Incorrect.")
             result = 0
 
-        query = "SELECT questionID FROM Questions WHERE question = %s"
+        try:
+            problem = self.__record_answer(answer, result)
+            role = "hint"
+        except Exception as error:  # shown rather than raised, which would close the app
+            advice = " Check that MySQL is running." if isinstance(error, mysql.connector.Error) else ""
+            problem = f"Your answer couldn't be recorded.{advice}\n\nDetails: {error}"
+            role = "error"
+        set_role(self.message_label, role)
+        self.message_label.setText(problem)
+
+    def __record_answer(self, answer, result):
+        """Save the answer for the user's statistics. Returns why it wasn't saved, or "" if it was."""
+        if self.__username == "Guest":
+            return "Sign in to keep a record of your answers."
+
+        # LIMIT 1 because a question can be in the table twice, and MySQL refuses another query while a row is unread
+        query = "SELECT questionID FROM Questions WHERE question = %s LIMIT 1"
         cursor.execute(query, (self.question_node.data,))
         record = cursor.fetchone()
-
+        if record is None:
+            return "This question isn't in the database, so your answer wasn't recorded."
         question_id = record[0]
 
         # check if primary key exists
@@ -231,6 +228,7 @@ class InteractiveMode(QWidget):
             cursor.execute(insert_progress_query, (question_id, self.__username, answer, result))
 
         db.commit()
+        return ""
 
     def __get_unanswered_questions(self, model, difficulty):
         question_nodes = []
@@ -241,14 +239,8 @@ class InteractiveMode(QWidget):
         return question_nodes
 
     def __next_question(self):
-        self.answer_text_edit.clear()
-        self.result_label.clear()
-
         question_nodes = self.__get_unanswered_questions(self.current_model, self.current_difficulty)
         if question_nodes:
             # index of the question remains within the bounds
             self.current_index = (self.current_index + 1) % len(question_nodes)
-            self.question_node = question_nodes[self.current_index]
-            self.question_label.setText(self.question_node.data)
-        else:
-            self.question_label.setText("All questions have been answered correctly!")
+        self.__display_question(self.current_model, self.current_difficulty)

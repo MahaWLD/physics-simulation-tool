@@ -1,10 +1,7 @@
 from Pages.page import Page
 from PyQt5 import QtCore, QtGui, QtWidgets
 
-import pygame
-
-from simulation import Simulation
-from Pages.simulator_page import SimulatorPage
+from Pages.simulator_page import new_simulation, open_simulator
 from Pages.user_pages import remove_user_pages
 
 from database import cursor
@@ -27,8 +24,6 @@ class MainMenu(Page):
         self.__set_username_text(username)
 
     def __initUI(self):
-        super()._initUI()
-
         self.title = QtWidgets.QLabel(self)
         self.title.setEnabled(True)
         self.title.setGeometry(QtCore.QRect(0, 90, 1601, 171))
@@ -141,7 +136,7 @@ class MainMenu(Page):
         self.prebuilt_models_icon.setScaledContents(True)
 
         self.prebuilt_models_label = QtWidgets.QLabel(self.frame)
-        self.prebuilt_models_label.setGeometry(QtCore.QRect(780, 150, 231, 71))
+        self.prebuilt_models_label.setGeometry(QtCore.QRect(740, 150, 311, 71))
 
         font = QtGui.QFont()
         font.setPointSize(24)
@@ -209,7 +204,7 @@ class MainMenu(Page):
         self.account_toolbox.addItem(self.Logout, "")
 
         self.guest_message = QtWidgets.QLabel(self)
-        self.guest_message.setGeometry(QtCore.QRect(630, 500, 331, 41))
+        self.guest_message.setGeometry(QtCore.QRect(545, 486, 501, 41))
 
         font = QtGui.QFont()
         font.setPointSize(16)
@@ -228,6 +223,14 @@ class MainMenu(Page):
 
         if self.__account_type == "T":
             self.__teacher_account_buttons()
+
+        # the account box's headings are buttons that Qt makes for it, drawn with no background
+        account_headings = self.account_toolbox.findChildren(QtWidgets.QAbstractButton, "qt_toolbox_toolboxbutton")
+        self._add_background_text(self.title, self.guest_message, *account_headings)
+        # the pictures and words lie on top of their buttons, so let clicks on them through
+        for label in (self.new_file_icon, self.new_project_label, self.load_project_icon, self.load_project_label,
+                      self.prebuilt_models_icon, self.prebuilt_models_label):
+            label.setAttribute(QtCore.Qt.WA_TransparentForMouseEvents)
 
         self.__button_actions()
 
@@ -258,15 +261,7 @@ class MainMenu(Page):
             self.student_progress_button.clicked.connect(self.__open_student_progress)
 
     def __open_new_project(self):
-        self.__stack.close()
-        WIDTH, HEIGHT = 1600, 900
-        window = pygame.display.set_mode((WIDTH, HEIGHT))
-
-        # instance of the Simulation class
-        simulation = Simulation(WIDTH, HEIGHT, window, self.__username)
-
-        simulator_page = SimulatorPage(simulation)
-        simulator_page.run()
+        open_simulator(self.__stack, new_simulation(self.__username))
 
     def __open_saved_projects(self):
         if self.__username == "Guest":

@@ -16,7 +16,6 @@ class QuestionEditorPage(Page):
         self.__populate_tree_widget()
 
     def __initUI(self):
-        super()._initUI()
         self.treeWidget = QtWidgets.QTreeWidget(self)
         self.treeWidget.setGeometry(QtCore.QRect(80, 260, 1151, 481))
         font = QtGui.QFont()
@@ -67,6 +66,7 @@ class QuestionEditorPage(Page):
         self.add_model_button.setText("Add model")
         self.refresh_button.setText("Refresh")
 
+        self._add_background_text(self.title)
         self.__button_actions()
 
     def __populate_tree_widget(self):

@@ -5,10 +5,7 @@ from PyQt5 import QtCore, QtGui, QtWidgets
 import mysql.connector
 from database import cursor
 
-import pygame
-
-from simulation import Simulation
-from Pages.simulator_page import SimulatorPage
+from Pages.simulator_page import new_simulation, open_simulator
 
 
 class SavedProjectsPage(Page):
@@ -19,8 +16,6 @@ class SavedProjectsPage(Page):
         self.__initUI()
 
     def __initUI(self):
-        super()._initUI()
-
         self.project_list = QtWidgets.QListWidget(self)
         self.project_list.setGeometry(QtCore.QRect(400, 280, 811, 301))
         font = QtGui.QFont()
@@ -56,22 +51,28 @@ class SavedProjectsPage(Page):
         self.message_label.setWordWrap(True)
         self.message_label.setAttribute(QtCore.Qt.WA_TransparentForMouseEvents)
 
-        self.__get_saved_projects()
+        self._add_background_text(self.title)
         self.__button_actions()
+
+    def showEvent(self, event):
+        if not event.spontaneous():     # the user came to the page, rather than bringing back a minimised window
+            self.__get_saved_projects()     # including any saved since the page was last open
+        super().showEvent(event)
 
     def __button_actions(self):
         self.back_button.clicked.connect(lambda: self.__stack.setCurrentIndex(1))
         self.project_list.itemClicked.connect(self.__open_project)
 
     def __get_saved_projects(self):
+        self.project_list.clear()
+        self.message_label.setText("")
         try:
             query = "SELECT project_name FROM SavedProjects WHERE userID = %s"
             cursor.execute(query, (self.__username,))
             project_names = [row[0] for row in cursor.fetchall()]
         except Exception as error:
-            # the list is only loaded at sign-in, so restarting is the way to try again
             self.message_label.setText(f"Couldn't load your saved projects. Check that MySQL is running, "
-                                       f"then restart the app.\n\nDetails: {error}")
+                                       f"then go back and open this page again.\n\nDetails: {error}")
             return
 
         for project in project_names:
@@ -84,15 +85,10 @@ class SavedProjectsPage(Page):
 
     def __open_project(self, project):
         project_name = project.text()
-        WIDTH, HEIGHT = 1600, 900
-        window = pygame.display.set_mode((WIDTH, HEIGHT))
-
-        # instance of the Simulation class
-        simulation = Simulation(WIDTH, HEIGHT, window, self.__username)
+        simulation = new_simulation(self.__username)
         try:
             simulation.load_project(project_name)
         except Exception as error:  # shown rather than raised, which would close the app
-            pygame.display.quit()   # close the simulator window again, leaving this page open
             if isinstance(error, mysql.connector.Error):
                 advice = "Check that MySQL is running, then try again."
             else:
@@ -101,6 +97,4 @@ class SavedProjectsPage(Page):
                                           f"Couldn't open '{project_name}'. {advice}\n\nDetails: {error}")
             return
 
-        self.__stack.close()
-        simulator_page = SimulatorPage(simulation)
-        simulator_page.run()
+        open_simulator(self.__stack, simulation)

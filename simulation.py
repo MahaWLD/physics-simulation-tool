@@ -10,8 +10,6 @@ Simulation is a thin layer over the parts that do the work:
 It adds what belongs to the simulator rather than the physics: whether it is running, its frame rate and speed, the
 object waiting to be placed, the point that restart goes back to, and the user whose projects it saves and opens.
 """
-import pygame
-
 from database import cursor, db
 from engine import PLANET_GRAVITY, MovableObject, Scene, resolve_vector
 from history import History
@@ -36,11 +34,13 @@ class Simulation:
     DT = TIME_STEP
 
     def __init__(self, width, height, window, username):
-        self.WIDTH, self.HEIGHT = width, height  # the window's size in pixels
-        self.window = window
+        self.WIDTH, self.HEIGHT = width, height  # in pixels
+        self.window = window    # the pygame surface the scene is drawn on, which the simulator page shows
         self.username = username
-        pygame.init()
-        pygame.display.set_caption("Physics Simulation Tool")
+        # the name it was saved or opened with, or None, and whether the user has changed anything that saving would keep
+        # since then. Objects moving as the simulation runs doesn't count: only what the user does
+        self.project_name = None
+        self.has_unsaved_changes = False
 
         # pause by default
         self.resume = False
@@ -107,6 +107,7 @@ class Simulation:
                   "elasticity": object_data["elasticity"],
                   "friction": object_data["friction"]}
 
+        self.has_unsaved_changes = True
         kind = object_data["object"].lower()
         if kind == "ball":
             return self.history.add_ball(radius=object_data["radius"], **values)
@@ -118,6 +119,7 @@ class Simulation:
         """Add a cannon, with its projectile in it, centred position_x pixels from the left of the screen, where the
         user clicked. Adding a cannon isn't recorded for undo."""
         x, _ = self.transform.screen_to_world((position_x, 0))
+        self.has_unsaved_changes = True
         return self.scene.add_cannon(x)
 
     def find_object(self, name):
@@ -128,6 +130,7 @@ class Simulation:
     def delete_object(self, obj):
         """Delete a ball, block or projectile from the scene, and record it for undo."""
         self.history.delete(obj)
+        self.has_unsaved_changes = True
 
     # ---- Forces and properties -------------------------------------------------------------------------------
 
@@ -141,16 +144,19 @@ class Simulation:
         else:
             force = resolve_vector(force_data["force"], force_data["angle"])
         self.history.apply_force(obj, force)
+        self.has_unsaved_changes = True
 
     def remove_all_forces(self, obj):
         """Remove the object's applied force, and record it for undo."""
         self.history.clear_forces(obj)
+        self.has_unsaved_changes = True
 
     def edit_object_properties(self, obj, data):
         """Change any of the mass (kg), elasticity and friction given in data, and record the change for undo. A
         boundary, such as the platform, has an elasticity and friction but no mass."""
         self.history.edit_properties(obj, **{name: data[name] for name in ("mass", "elasticity", "friction")
                                              if name in data})
+        self.has_unsaved_changes = True
 
     # ---- Gravity -----------------------------------------------------------------------------------------------
 
@@ -169,10 +175,17 @@ class Simulation:
 
     # ---- Cannons -----------------------------------------------------------------------------------------------
 
+    def aim_cannon(self, cannon, angle):
+        """Point the cannon at angle degrees, anticlockwise from the positive horizontal, without firing it."""
+        self.scene.aim(cannon, angle)
+        self.has_unsaved_changes = True
+
     def launch_projectile(self, cannon, angle, initial_velocity):
-        """Aim the cannon at angle degrees, anticlockwise from the positive horizontal, and fire its projectile at
-        initial_velocity m/s in that direction."""
+        """Aim the cannon at angle degrees, anticlockwise from the positive horizontal, and fire its projectile from
+        its barrel at initial_velocity m/s in that direction, wherever the projectile was before."""
+        self.scene.reload(cannon)   # or the speed of one already in the air would be added to
         self.scene.launch(cannon, angle, initial_velocity)
+        self.has_unsaved_changes = True
 
     def reload_cannon(self, cannon):
         """Put the cannon's projectile back in its barrel, at rest and level."""
@@ -227,10 +240,12 @@ class Simulation:
 
     def undo_action(self):
         """Undo the newest action, and return a short message saying what happened, such as "Undid: add Ball 1"."""
+        self.has_unsaved_changes = self.has_unsaved_changes or self.can_undo()
         return self.history.undo()
 
     def redo_action(self):
         """Redo the oldest undone action, and return a short message saying what happened."""
+        self.has_unsaved_changes = self.has_unsaved_changes or self.can_redo()
         return self.history.redo()
 
     # ---- The graph ---------------------------------------------------------------------------------------------
@@ -245,6 +260,8 @@ class Simulation:
 
     def change_fps(self, fps):
         """Redraw the screen fps times a second. The physics keeps its own time step, so its results don't change."""
+        if fps != self.FPS:
+            self.has_unsaved_changes = True     # it is saved with the project
         self.FPS = fps
 
     def set_to_default_fps(self):
@@ -276,6 +293,8 @@ class Simulation:
         """Save the scene and its frame rate for this user, replacing any project of theirs with the same name (the
         save window asks first). It all saves or none of it does; an error is raised for the window to show."""
         self.__project_store().save_project(self.username, project_name, self.scene, self.FPS)
+        self.project_name = project_name
+        self.has_unsaved_changes = False
 
     def load_project(self, project_name):
         """Add this user's saved project to the scene and restore the frame rate it was saved with. An error is
@@ -283,3 +302,5 @@ class Simulation:
         fps = self.__project_store().load_project(self.username, project_name, self.scene)
         if fps is not None:     # otherwise it keeps the default
             self.change_fps(fps)
+        self.project_name = project_name
+        self.has_unsaved_changes = False

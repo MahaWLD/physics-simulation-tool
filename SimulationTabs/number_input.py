@@ -1,6 +1,6 @@
 from typing import NamedTuple
 
-from PyQt5 import QtCore, QtGui, QtWidgets
+from PyQt5 import QtCore, QtWidgets
 
 
 class Limits(NamedTuple):
@@ -22,7 +22,7 @@ class NumberInput(QtWidgets.QDoubleSpinBox):
     The name and unit are used in the message shown when the number in the box can't be used.
     """
 
-    def __init__(self, parent, name, unit, minimum, maximum, value, step, decimals=2, font_size=12):
+    def __init__(self, parent, name, unit, minimum, maximum, value, step, decimals=2):
         super().__init__(parent)
         self.__name = name
         self.__unit = unit
@@ -31,10 +31,8 @@ class NumberInput(QtWidgets.QDoubleSpinBox):
         self.setRange(minimum, maximum)
         self.setSingleStep(step)
         self.setValue(value)
-        font = QtGui.QFont()
-        font.setPointSize(font_size)
-        self.setFont(font)
-        self.setStyleSheet("background-color: white")
+        self.setAccessibleName(f"{name} ({unit})" if unit else name)
+        self.setToolTip("B" + self.limits_text()[1:])   # "Between ..."
 
     def textFromValue(self, value):
         # show 50 and 0.5 rather than 50.00 and 0.50
@@ -57,6 +55,19 @@ class NumberInput(QtWidgets.QDoubleSpinBox):
         if not self.hasAcceptableInput():
             raise ValueError(f"{self.__name} must be a number {self.limits_text()}")
         return self.value()
+
+    def keyPressEvent(self, event):
+        # forms connect Enter (the text box's returnPressed) to their main button
+        if event.key() not in (QtCore.Qt.Key_Return, QtCore.Qt.Key_Enter):
+            super().keyPressEvent(event)
+        elif event.isAutoRepeat():
+            event.accept()  # holding Enter down counts once, or it would fire a cannon again and again
+        elif not self.hasAcceptableInput():
+            # Qt would put the last valid number back in place of the unfinished text, so only say Enter was pressed
+            event.accept()
+            self.lineEdit().returnPressed.emit()
+        else:
+            super().keyPressEvent(event)
 
     def focusOutEvent(self, event):
         # when the box loses focus (e.g. Done is clicked on Windows), Qt puts the last valid number back in place

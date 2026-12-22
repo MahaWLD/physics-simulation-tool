@@ -1,36 +1,12 @@
 """The simulator screen says what undo and redo did, fades them out when there's nothing to undo or redo,
-shows whether the simulation is running and how much simulated time has passed, and uses Cmd for
-shortcuts on a Mac and Ctrl elsewhere."""
-import sys
-from pathlib import Path
-
-import pygame
+shows whether the simulation is running and how much simulated time has passed, and has keyboard shortcuts."""
 import pytest
-from PyQt5.QtWidgets import QApplication
+from PyQt5.QtCore import Qt
+from PyQt5.QtGui import QKeySequence
+from PyQt5.QtTest import QTest
+from PyQt5.QtWidgets import QApplication, QShortcut, QToolButton
 
-import pygameUI
-from helpers import ball_data, step
-
-PROJECT_ROOT = Path(__file__).resolve().parent.parent
-COMMAND = pygame.KMOD_META if sys.platform == "darwin" else pygame.KMOD_CTRL  # this machine's shortcut key
-
-
-@pytest.fixture
-def app():
-    return QApplication.instance() or QApplication([])
-
-
-@pytest.fixture
-def page(sim, app, monkeypatch):
-    """A real simulator page, without showing its windows. Messages don't start a real timer."""
-    from Pages.simulator_page import SimulatorPage
-
-    monkeypatch.setattr(pygame.time, "set_timer", lambda *args, **kwargs: None)
-    monkeypatch.setattr(pygame, "quit", lambda: None)  # run() calls this on exit; other tests share the display
-    page = SimulatorPage(sim)
-    yield page
-    for window in QApplication.topLevelWidgets():
-        window.close()
+from helpers import ball_data, run_frames, step
 
 
 def add_ball(sim):
@@ -42,114 +18,54 @@ def names(sim):
     return [obj.name for obj in sim.objects]
 
 
-def click(button):
-    x, y = button.pos
-    button.clicked(pygame.event.Event(pygame.MOUSEBUTTONDOWN, button=1,
-                                      pos=(x + button.width // 2, y + button.height // 2)))
-
-
-def key(k, mods=0):
-    return pygame.event.Event(pygame.KEYDOWN, key=k, mod=mods)
-
-
-def run_one_frame(page, *events):
-    """Run SimulatorPage.run() for exactly one frame, handling the given events in it."""
-    pygame.event.clear()
-    for event in events:
-        pygame.event.post(event)
-    pygame.event.post(pygame.event.Event(pygame.QUIT))  # the loop finishes the current frame, then stops
-    page.run()
-
-
 def message(page):
-    return page.message_box.text
+    return page.message_label.text()
 
 
 def status(page):
-    return page.status_label.get_text()
+    run_frames(page)
+    return page.status_label.text()
 
 
 def play_pause(page):
-    page._SimulatorPage__pause_resume()
+    page.pause_resume_button.click()
 
 
 # ---- messages for undo and redo -----------------------------------------------------------------
 
 def test_undo_and_redo_buttons_say_what_they_did(page, sim):
     ball = add_ball(sim)
-
-    click(page.undo_button)
+    run_frames(page)
+    page.undo_button.click()
     assert message(page) == f"Undid: add {ball.name}"
     assert ball.name not in names(sim)
 
-    click(page.redo_button)
+    run_frames(page)
+    page.redo_button.click()
     assert message(page) == f"Redid: add {ball.name}"
     assert ball.name in names(sim)
 
 
-def test_disabled_buttons_say_there_is_nothing_to_do_and_change_nothing(page, sim):
-    click(page.undo_button)
-    assert message(page) == "Nothing to undo"
-    click(page.redo_button)
-    assert message(page) == "Nothing to redo"
-    assert sim.objects == []
-
-    ball = add_ball(sim)  # the history still works afterwards
-    click(page.undo_button)
-    assert message(page) == f"Undid: add {ball.name}"
-
-
 def test_skipped_undo_is_shown(page, sim):
     ball = add_ball(sim)
-    sim.scene.remove(ball)  # what run() does when an object leaves the screen
-    click(page.undo_button)
+    sim.scene.remove(ball)  # as when an object leaves the scene
+    run_frames(page)
+    page.undo_button.click()
     assert message(page) == f"Nothing undone: {ball.name} is no longer in the scene"
 
 
-# ---- undo and redo look disabled when there's nothing to undo or redo -------------------------------
-
-def enabled(page):
-    return page.undo_button.is_enabled(), page.redo_button.is_enabled()
-
-
 def test_undo_and_redo_are_disabled_only_when_there_is_nothing_to_undo_or_redo(page, sim):
-    assert enabled(page) == (False, False)
-    add_ball(sim)  # e.g. from the objects tab, outside the page
-    assert enabled(page) == (True, False)
-    click(page.undo_button)
-    assert enabled(page) == (False, True)
-    click(page.redo_button)
-    assert enabled(page) == (True, False)
+    def enabled():
+        run_frames(page)
+        return page.undo_button.isEnabled(), page.redo_button.isEnabled()
 
-
-def darkest(surface):
-    width, height = surface.get_size()
-    return min(sum(surface.get_at((x, y))[:3]) for x in range(width) for y in range(height))
-
-
-def test_disabled_icon_is_drawn_faded(monkeypatch):
-    monkeypatch.chdir(PROJECT_ROOT)  # images are loaded relative to the project folder
-    state = {"enabled": True}
-    button = pygameUI.IconButton((0, 0), 71, 71, "Images/Simulator/Icons/UndoIcon.svg",
-                                 enabled_when=lambda: state["enabled"])
-    screen = pygame.Surface((71, 71))
-
-    screen.fill("white")
-    button.draw(screen)
-    enabled_darkest = darkest(screen)
-
-    state["enabled"] = False  # checked again each time the button is drawn
-    screen.fill("white")
-    button.draw(screen)
-    disabled_darkest = darkest(screen)
-
-    assert enabled_darkest < 255 * 3 / 2  # the icon is dark
-    assert disabled_darkest > enabled_darkest + 255  # and much lighter when faded
-
-
-def test_buttons_without_a_condition_are_always_enabled(page):
-    assert page.pause_resume_button.is_enabled()
-    assert page.restart_button.is_enabled()
+    assert enabled() == (False, False)
+    add_ball(sim)
+    assert enabled() == (True, False)
+    page.undo_button.click()
+    assert enabled() == (False, True)
+    page.redo_button.click()
+    assert enabled() == (True, False)
 
 
 # ---- running or paused, and simulated time ----------------------------------------------------------
@@ -165,18 +81,22 @@ def test_status_shows_running_or_paused_and_the_simulated_time(page, sim):
 
 
 def test_time_advances_only_while_running(page, sim):
-    run_one_frame(page)
+    run_frames(page)
     assert sim.simulated_time == 0
-
-    run_one_frame(page, key(pygame.K_SPACE))  # space still plays and pauses
-    assert sim.resume
-    run_one_frame(page)
+    play_pause(page)
+    run_frames(page, 2)
+    assert sim.simulated_time == pytest.approx(2 / sim.FPS)
+    play_pause(page)
+    run_frames(page)
     assert sim.simulated_time == pytest.approx(2 / sim.FPS)
 
-    run_one_frame(page, key(pygame.K_SPACE))
-    assert not sim.resume
-    run_one_frame(page)
-    assert sim.simulated_time == pytest.approx(2 / sim.FPS)
+
+def test_the_play_button_shows_what_it_will_do(page):
+    run_frames(page)
+    assert (page.pause_resume_button.text(), page.pause_resume_button.toolTip()) == ("Play", "Play (Space)")
+    play_pause(page)
+    run_frames(page)
+    assert (page.pause_resume_button.text(), page.pause_resume_button.toolTip()) == ("Pause", "Pause (Space)")
 
 
 def test_time_advances_by_one_frame_at_the_frame_rate_in_use(sim):
@@ -200,7 +120,7 @@ def test_each_simulation_starts_at_zero(make_sim):
 def test_restart_resets_the_time(page, sim):
     play_pause(page)
     step(sim, 1.5)
-    page._SimulatorPage__restart()
+    page.restart_button.click()
     assert status(page) == "Paused · t = 0.0 s"
 
 
@@ -211,83 +131,131 @@ def test_restart_goes_back_to_the_time_play_was_last_pressed(page, sim):
     play_pause(page)  # pause at 1.0 s
     play_pause(page)  # play again: the state and the time are saved here
     step(sim, 0.5)
-    page._SimulatorPage__restart()
+    page.restart_button.click()
     assert sim.simulated_time == pytest.approx(1.0)
 
 
-def test_status_is_drawn_clear_of_the_other_buttons(page):
-    assert page.status_label in page.buttons  # drawn every frame with the buttons
+def test_the_longest_status_fits_without_moving_the_buttons(page):
     longest = "Running at 1/10 speed · t = 9999.9 s"
-    label = pygame.Rect(page.status_label.pos, page.status_label.font.size(longest))
-    for button in page.buttons:
-        if button is not page.status_label:
-            assert not label.colliderect(pygame.Rect(button.pos, (button.width, button.height))), button
+    page.ensurePolished()
+    assert page.status_label.fontMetrics().horizontalAdvance(longest) <= page.status_label.minimumWidth()
 
 
 # ---- shortcuts ------------------------------------------------------------------------------------
 
-CTRL, META, SHIFT, ALT = pygame.KMOD_CTRL, pygame.KMOD_META, pygame.KMOD_SHIFT, pygame.KMOD_ALT
+@pytest.fixture
+def shown(page):
+    """The page in a window with the keyboard, as shortcuts need."""
+    page.resize(1366, 768)
+    page.show()
+    page.activateWindow()
+    QApplication.setActiveWindow(page)
+    page._SimulatorPage__frame_timer.stop()     # the tests run its frames
+    return page
 
 
-@pytest.mark.parametrize("platform, k, mods, expected", [
-    ("darwin", pygame.K_z, META, "undo"),
-    ("darwin", pygame.K_z, pygame.KMOD_RMETA, "undo"),
-    ("darwin", pygame.K_z, META | SHIFT, "redo"),
-    ("darwin", pygame.K_z, CTRL, None),  # Ctrl isn't the shortcut key on a Mac
-    ("darwin", pygame.K_y, META, None),
-    ("win32", pygame.K_z, CTRL, "undo"),
-    ("win32", pygame.K_z, pygame.KMOD_LCTRL, "undo"),
-    ("win32", pygame.K_z, CTRL | SHIFT, "redo"),
-    ("win32", pygame.K_y, CTRL, "redo"),
-    ("win32", pygame.K_z, META, None),
-    ("win32", pygame.K_z, CTRL | ALT, None),  # AltGr on some keyboards, for typing characters
-    ("win32", pygame.K_z, 0, None),
-    ("win32", pygame.K_x, CTRL, None),
-    ("linux", pygame.K_z, CTRL, "undo"),
-    ("linux", pygame.K_y, CTRL, "redo"),
-])
-def test_shortcut_keys(platform, k, mods, expected):
-    from Pages.simulator_page import SimulatorPage
-
-    assert SimulatorPage.shortcut_for(k, mods, platform) == expected
+def press_keys(widget, sequence):
+    """Press a shortcut's keys, given as Qt names them on this machine, such as QKeySequence.Undo."""
+    keys = QKeySequence(sequence)[0]
+    modifiers = Qt.KeyboardModifiers(keys & int(Qt.KeyboardModifierMask))
+    QTest.keyClick(widget, Qt.Key(keys & ~int(Qt.KeyboardModifierMask)), modifiers)
 
 
-def test_shortcuts_undo_and_redo_in_the_simulator(page, sim):
+def test_space_plays_and_pauses(shown, sim):
+    QTest.keyClick(shown.view, Qt.Key_Space)
+    assert sim.resume
+    QTest.keyClick(shown.view, Qt.Key_Space)
+    assert not sim.resume
+
+
+def test_space_presses_a_button_reached_with_tab(shown, sim):
+    shown.graph_button.setFocus(Qt.TabFocusReason)
+    QTest.keyClick(shown.graph_button, Qt.Key_Space)
+    assert not shown.graph_panel.isHidden() and not sim.resume
+
+
+def test_space_plays_and_pauses_after_a_button_is_clicked(shown, sim):
+    cannon = sim.add_cannon(800)
+    run_frames(shown)
+    shown.object_tab_button.click()
+    for button in (shown.cannon_controls(cannon).reload_button, shown.speed_button,
+                   shown.side_panel.panel.cannon_button):
+        QTest.mouseClick(button, Qt.LeftButton)
+        was_running = sim.resume
+        QTest.keyClick(QApplication.focusWidget(), Qt.Key_Space)
+        assert sim.resume is not was_running, button.text()
+
+
+def test_shortcuts_undo_and_redo(shown, sim):
     ball = add_ball(sim)
-
-    run_one_frame(page, key(pygame.K_z, COMMAND))
+    press_keys(shown.view, QKeySequence.Undo)
     assert ball.name not in names(sim)
-    assert message(page) == f"Undid: add {ball.name}"
-
-    run_one_frame(page, key(pygame.K_z, COMMAND | SHIFT))
+    press_keys(shown.view, QKeySequence.Redo)
     assert ball.name in names(sim)
-    assert message(page) == f"Redid: add {ball.name}"
+    assert message(shown) == f"Redid: add {ball.name}"
+
+
+def test_shortcuts_with_nothing_to_do_say_so(shown, sim):
+    press_keys(shown.view, QKeySequence.Undo)
+    assert message(shown) == "Nothing to undo"
+    press_keys(shown.view, "Ctrl+Shift+Z")
+    assert message(shown) == "Nothing to redo"
+
+
+def test_the_save_shortcut_opens_the_save_panel(shown):
+    press_keys(shown.view, QKeySequence.Save)
+    assert shown.side_panel.panel.panel_title == "Save project"
+
+
+def test_each_shortcut_is_only_set_once(page):
+    # Qt does nothing at all when two shortcuts share the same keys
+    keys = [shortcut.key().toString() for shortcut in page.findChildren(QShortcut)]
+    assert sorted(keys) == sorted(set(keys))
+
+
+def test_typing_in_a_box_does_not_use_the_shortcuts(shown, sim):
+    add_ball(sim)
+    shown.show_save_panel()
+    box = shown.side_panel.panel.project_name_input
+    box.clear()
+    box.setFocus()
+    QTest.keyClicks(box, "my project")
+    assert box.text() == "my project" and not sim.resume
+    press_keys(box, QKeySequence.Undo)
+    assert len(sim.objects) == 1    # it undid the typing instead
+
+
+def test_every_button_on_the_toolbar_has_a_tool_tip_and_a_name(page):
+    run_frames(page)
+    buttons = page.findChild(object, "toolbar").findChildren(QToolButton)
+    assert len(buttons) >= 12
+    for button in buttons:
+        assert button.toolTip(), button.text()
+        assert button.accessibleName() or button.text()
+    undo = QKeySequence(QKeySequence.Undo).toString(QKeySequence.NativeText)
+    assert page.undo_button.toolTip() == f"Undo ({undo})"   # Cmd on a Mac, Ctrl elsewhere
 
 
 # ---- saving graph data as CSV -----------------------------------------------------------------------
 
-def test_save_as_csv_says_whether_it_saved(sim, tmp_path, monkeypatch):
-    from Pages.simulator_page import SimulatorPage
-
+def test_save_as_csv_says_whether_it_saved(page, sim, tmp_path, monkeypatch):
     ball = add_ball(sim)
-    page = SimulatorPage.__new__(SimulatorPage)  # saving only needs the recorded data
-    save = page._SimulatorPage__save_as_csv
+    graph_panel = page.graph_panel
     monkeypatch.chdir(tmp_path)
+    assert graph_panel.save_as_csv() == "Saved object_data.csv, but no graph data has been recorded yet"
 
-    page.object_data = {}
-    assert save() == "Saved object_data.csv, but no graph data has been recorded yet"
-
-    page.object_data = {ball.name: [sim.get_graph_data(ball)]}
-    assert save() == "Graph data saved to object_data.csv"
+    graph_panel.object_data = {ball.name: [sim.get_graph_data(ball)]}
+    assert graph_panel.save_as_csv() == "Graph data saved to object_data.csv"
 
     (tmp_path / "object_data.csv").unlink()
     (tmp_path / "object_data.csv").mkdir()  # can't be written, like a file another program has locked
-    assert save() == "Couldn't save object_data.csv. If it's open in another program, close it and try again"
+    assert (graph_panel.save_as_csv()
+            == "Couldn't save object_data.csv. If it's open in another program, close it and try again")
 
 
 def test_save_as_csv_button_shows_the_result(page, sim, tmp_path, monkeypatch):
-    page._SimulatorPage__toggle_graph()  # shows the graph and its "Save as CSV" button
+    page.graph_button.click()
     monkeypatch.chdir(tmp_path)
-    click(page.save_as_csv_button)
+    page.graph_panel.save_as_csv_button.click()
     assert message(page) == "Saved object_data.csv, but no graph data has been recorded yet"
     assert (tmp_path / "object_data.csv").exists()

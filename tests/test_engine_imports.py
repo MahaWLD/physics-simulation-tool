@@ -8,7 +8,7 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 
 NOT_ALLOWED = {
     "pygame", "PyQt5", "mysql", "database",  # drawing, windows and storage
-    "simulation", "undo_redo", "pygameUI", "passwords", "main",  # the app's own modules
+    "simulation", "undo_redo", "passwords", "main",  # the app's own modules
     "Pages", "SimulationTabs", "UI",
 }
 

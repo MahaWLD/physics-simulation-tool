@@ -1,4 +1,18 @@
+import math
 import pickle
+
+# How far a number can be from the right answer, as a fraction of it. It is enough to accept answers worked out with
+# gravity as 9.8 or 9.81 m/s² and rounded to 2 decimal places, and too little to accept a different answer.
+NUMBER_TOLERANCE = 0.0015
+
+
+def read_number(text):
+    """The number that some text is, or None if it isn't one."""
+    try:
+        number = float(text)
+    except ValueError:
+        return None
+    return number if math.isfinite(number) else None
 
 
 class QuestionNode:     # aggregation
@@ -7,6 +21,19 @@ class QuestionNode:     # aggregation
         self.answer = answer
         self.answered_correctly = answered_correctly
         self.children = []
+
+    def is_correct(self, typed):
+        """Whether what the user typed answers this question. Capitals and spaces around it don't matter, and a number
+        can be written any way, such as 7.5 or 7.50."""
+        # the right answer is a number for some of the built-in questions, and text for those from the question editor
+        right = str(self.answer).strip().lower()
+        typed = typed.strip().lower()
+        if typed == right:
+            return True
+        right_number, typed_number = read_number(right), read_number(typed)
+        if right_number is None or typed_number is None:
+            return False
+        return math.isclose(typed_number, right_number, rel_tol=0, abs_tol=abs(right_number) * NUMBER_TOLERANCE)
 
 
 class QuestionTree:

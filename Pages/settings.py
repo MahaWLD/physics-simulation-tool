@@ -1,10 +1,12 @@
 import weakref
 from decimal import Decimal, ROUND_HALF_UP
 
-from PyQt5.QtWidgets import QMainWindow
-from PyQt5 import QtCore, QtGui, QtWidgets, sip
+import mysql.connector
+from PyQt5 import QtCore, QtWidgets, sip
 
 from database import db, cursor
+from SimulationTabs.panel import Panel
+from theme import set_role, style_sheet, theme_for
 
 
 class Preferences:
@@ -16,7 +18,7 @@ class Preferences:
     """
 
     def __init__(self):
-        self.__dark_mode = False    # changes the menu pages' background colour
+        self.__dark_mode = False    # changes the menu pages' background, and all of the simulator
         self.__still_background = False     # stops the menu pages' grid moving
         self.__show_grid = True
         self.__listeners = []   # weak references to the methods to call after a change
@@ -28,10 +30,16 @@ class Preferences:
     def __changed(self):
         for listener in list(self.__listeners):
             method = listener()
-            if method is None:  # its window has gone
+            if method is None or self.__is_deleted(method.__self__):
                 self.__listeners.remove(listener)
             else:
                 method()
+
+    @staticmethod
+    def __is_deleted(owner):
+        # Qt can delete a page or window, such as after logging out, while Python still holds its object: calling it
+        # then would raise an error. isdeleted only accepts Qt's objects
+        return isinstance(owner, sip.simplewrapper) and sip.isdeleted(owner)
 
     @property
     def dark_mode(self):
@@ -67,17 +75,21 @@ class Preferences:
 preferences = Preferences()     # the one set of display preferences the whole app shares
 
 
-class Settings(QMainWindow):
+class Settings(Panel):
+    """A window of its own on the menu pages, and a panel beside the scene in the simulator."""
+
+    panel_title = "Settings"
+
     def __init__(self, stack):
         super().__init__(stack)
-        self.__WIDTH, self.__HEIGHT = 500, 450
+        self.setWindowFlags(QtCore.Qt.Window)   # until the simulator's side column takes it in
+        self.setWindowTitle(self.panel_title)
+        self.resize(400, 440)
         self.username = None
         self.simulation = None
-        self.__stack = stack
 
         self.__initUI()
 
-        self.tab_widget.setTabEnabled(1, False)     # disable statistics tab if there is no username
         self.fps_slider.setEnabled(False)       # disable when there is no simulation attribute
         self.default_fps_button.setEnabled(False)
 
@@ -101,117 +113,90 @@ class Settings(QMainWindow):
         # show the current values each time the window opens
         self.__show_preferences()
         self.__show_fps()
+        self.__show_stats()
         super().showEvent(event)
 
     def __initUI(self):
-        self.setWindowTitle("Settings")
-        self.resize(self.__WIDTH, self.__HEIGHT)
-        self.setAutoFillBackground(False)
-        self.setStyleSheet("background-color: #d1dbe3")
+        # the side column's background, which the window has too
+        self.setObjectName("panelArea")
+        self.setAttribute(QtCore.Qt.WA_StyledBackground)
 
-        self.settings_title = QtWidgets.QLabel(self)
-        self.settings_title.setGeometry(QtCore.QRect(0, 10, 521, 91))
-        font = QtGui.QFont()
-        font.setPointSize(28)
-        font.setBold(True)
-        font.setWeight(75)
-        self.settings_title.setFont(font)
-        self.settings_title.setStyleSheet("background-color; gray")
-        self.settings_title.setAlignment(QtCore.Qt.AlignCenter)
+        self.dark_mode_checkbox = QtWidgets.QCheckBox("Dark mode")
+        self.still_background_checkbox = QtWidgets.QCheckBox("Still background")
+        self.still_background_checkbox.setToolTip("Stop the grid moving on the menu pages")
+        self.show_grid_checkbox = QtWidgets.QCheckBox("Show grid")
 
-        self.tab_widget = QtWidgets.QTabWidget(self)
-        self.tab_widget.setGeometry(QtCore.QRect(50, 90, 400, 300))
-        font = QtGui.QFont()
-        font.setPointSize(11)
-        self.tab_widget.setFont(font)
+        self.fps_label = QtWidgets.QLabel()
+        self.default_fps_button = QtWidgets.QPushButton("Default FPS")
+        self.fps_slider = QtWidgets.QSlider(QtCore.Qt.Horizontal)
+        self.fps_slider.setRange(10, 100)
+        self.fps_slider.setAccessibleName("Frame rate (FPS)")
+        self.fps_hint = self.__make_text("hint")
 
-        self.tab = QtWidgets.QWidget()
+        self.stats_message = self.__make_text("hint")   # why there are no statistics to show
+        self.questions_answered_label = QtWidgets.QLabel()
+        self.correct_answers_label = QtWidgets.QLabel()
+        self.accuracy_label = QtWidgets.QLabel()
+        self.delete_stats_button = QtWidgets.QPushButton("Delete statistics")
+        set_role(self.delete_stats_button, "danger")
 
-        self.dark_mode_checkbox = QtWidgets.QCheckBox(self.tab)
-        self.dark_mode_checkbox.setGeometry(QtCore.QRect(20, 20, 121, 31))
-        font = QtGui.QFont()
-        font.setPointSize(12)
-        self.dark_mode_checkbox.setFont(font)
+        self.__layout = QtWidgets.QVBoxLayout(self)
+        self.__layout.addWidget(self.__make_heading("Display"))
+        for checkbox in (self.dark_mode_checkbox, self.still_background_checkbox, self.show_grid_checkbox):
+            self.__layout.addWidget(checkbox)
 
-        self.still_background_checkbox = QtWidgets.QCheckBox(self.tab)
-        self.still_background_checkbox.setGeometry(QtCore.QRect(160, 20, 181, 31))
-        font = QtGui.QFont()
-        font.setPointSize(12)
-        self.still_background_checkbox.setFont(font)
+        self.__layout.addSpacing(12)
+        self.__layout.addWidget(self.__make_heading("Frame rate"))
+        self.__layout.addWidget(self.fps_label)
+        self.__layout.addWidget(self.fps_slider)
+        self.__layout.addWidget(self.fps_hint)
+        self.__layout.addWidget(self.default_fps_button, 0, QtCore.Qt.AlignLeft)
 
-        self.fps_slider = QtWidgets.QSlider(self.tab)
-        self.fps_slider.setGeometry(QtCore.QRect(40, 150, 281, 22))
-        self.fps_slider.setOrientation(QtCore.Qt.Horizontal)
-        self.fps_slider.setMinimum(10)
-        self.fps_slider.setMaximum(100)
-        self.fps_slider.setValue(60)
-        self.fps_slider.setTickInterval(5)
-
-        self.fps_label = QtWidgets.QLabel(self.tab)
-        self.fps_label.setGeometry(QtCore.QRect(20, 110, 111, 31))
-        font = QtGui.QFont()
-        font.setPointSize(12)
-        self.fps_label.setFont(font)
-
-        self.show_grid_checkbox = QtWidgets.QCheckBox(self.tab)
-        self.show_grid_checkbox.setGeometry(QtCore.QRect(20, 55, 121, 30))
-        font = QtGui.QFont()
-        font.setPointSize(12)
-        self.show_grid_checkbox.setFont(font)
-
-        self.default_fps_button = QtWidgets.QPushButton(self.tab)
-        self.default_fps_button.setGeometry(QtCore.QRect(20, 190, 121, 23))
-
-        self.tab_widget.addTab(self.tab, "Simulation")
-
-        self.tab_2 = QtWidgets.QWidget()
-
-        self.delete_stats_button = QtWidgets.QPushButton(self.tab_2)
-        self.delete_stats_button.setGeometry(QtCore.QRect(70, 227, 251, 31))
-        font = QtGui.QFont()
-        font.setPointSize(11)
-        self.delete_stats_button.setFont(font)
-        self.delete_stats_button.setStyleSheet("background-color:rgb(255, 40, 40)")
-
-        self.stats_label = QtWidgets.QLabel(self.tab_2)
-        self.stats_label.setGeometry(QtCore.QRect(20, 20, 361, 16))
-        font = QtGui.QFont()
-        font.setBold(True)
-        font.setPointSize(12)
-        self.stats_label.setFont(font)
-
-        self.questions_answered_label = QtWidgets.QLabel(self.tab_2)
-        self.questions_answered_label.setGeometry(QtCore.QRect(40, 60, 321, 16))
-        font = QtGui.QFont()
-        font.setPointSize(11)
-        self.questions_answered_label.setFont(font)
-
-        self.correct_answers_label = QtWidgets.QLabel(self.tab_2)
-        self.correct_answers_label.setGeometry(QtCore.QRect(40, 90, 321, 16))
-        font = QtGui.QFont()
-        font.setPointSize(11)
-        self.correct_answers_label.setFont(font)
-
-        self.accuracy_label = QtWidgets.QLabel(self.tab_2)
-        self.accuracy_label.setGeometry(QtCore.QRect(40, 120, 321, 16))
-        font = QtGui.QFont()
-        font.setPointSize(11)
-        self.accuracy_label.setFont(font)
-
-        self.tab_widget.addTab(self.tab_2, "Statistics")
-
-        self.settings_title.setText("Settings")
-        self.dark_mode_checkbox.setText("Dark mode")
-        self.still_background_checkbox.setText("Still background")
-        self.show_grid_checkbox.setText("Show grid")
-        self.default_fps_button.setText("Default FPS")
-        self.stats_label.setText("Interactive mode question statistics:")
-        self.delete_stats_button.setText("Delete statistics")
+        self.statistics = QtWidgets.QWidget()   # hidden when it isn't known who the user is
+        section = QtWidgets.QVBoxLayout(self.statistics)
+        section.setContentsMargins(0, 12, 0, 0)
+        section.addWidget(self.__make_heading("Question statistics"))
+        section.addWidget(self.stats_message)
+        self.__figures = QtWidgets.QWidget()
+        figures = QtWidgets.QVBoxLayout(self.__figures)
+        figures.setContentsMargins(0, 0, 0, 0)
+        for label in (self.questions_answered_label, self.correct_answers_label, self.accuracy_label):
+            figures.addWidget(label)
+        figures.addWidget(self.delete_stats_button, 0, QtCore.Qt.AlignLeft)
+        section.addWidget(self.__figures)
+        self.__layout.addWidget(self.statistics)
+        self.__layout.addStretch(1)
 
         self.__show_fps()
         self.__show_preferences()
+        self.__show_stats_message("")
+        self.statistics.hide()
 
         self.__button_actions()
+
+    @staticmethod
+    def __make_heading(text):
+        label = QtWidgets.QLabel(text)
+        set_role(label, "heading")
+        return label
+
+    @staticmethod
+    def __make_text(role):
+        label = QtWidgets.QLabel()
+        label.setTextFormat(QtCore.Qt.PlainText)
+        label.setWordWrap(True)
+        set_role(label, role)
+        return label
+
+    def __suit_surroundings(self):
+        # as a window it needs the theme's style sheet itself; in the side column the page's applies, and the column
+        # already has a margin
+        in_window = self.isWindow()
+        sheet = style_sheet(theme_for(preferences.dark_mode)) if in_window else ""
+        if self.styleSheet() != sheet:
+            self.setStyleSheet(sheet)
+        margin = 16 if in_window else 0
+        self.__layout.setContentsMargins(margin, margin, margin, margin)
 
     def __button_actions(self):
         self.dark_mode_checkbox.stateChanged.connect(self.__toggle_dark_mode)
@@ -231,12 +216,12 @@ class Settings(QMainWindow):
         preferences.still_background = self.still_background_checkbox.isChecked()
 
     def __show_preferences(self):
-        # tick the boxes to match the shared preferences
-        if sip.isdeleted(self):     # Qt has closed the page this window belonged to, such as after logging out
-            return
+        # tick the boxes, and colour the window, to match the shared preferences
         self.dark_mode_checkbox.setChecked(preferences.dark_mode)
         self.still_background_checkbox.setChecked(preferences.still_background)
         self.show_grid_checkbox.setChecked(preferences.show_grid)
+        if self.isVisible():
+            self.__suit_surroundings()
 
     def __show_fps(self):
         # show the simulation's frame rate, which is a saved project's own when one has been opened
@@ -245,13 +230,14 @@ class Settings(QMainWindow):
         self.fps_slider.setValue(fps)
         self.fps_slider.blockSignals(False)
         self.fps_label.setText(f"FPS: {fps}")
+        self.fps_hint.setText("How often the scene is redrawn. It doesn't change the results." if self.simulation
+                              else "Open a simulation to change its frame rate.")
 
     def set_username(self, username):
+        """Whose statistics to show. They're loaded each time the settings are shown."""
         self.username = username
-        self.__show_stats()
-
-        if username != "Guest":
-            self.tab_widget.setTabEnabled(1, True)  # enable statistics tab if there is a user which is not a guest
+        if self.isVisible():
+            self.__show_stats()
 
     def set_simulation(self, simulation):
         self.simulation = simulation
@@ -261,8 +247,41 @@ class Settings(QMainWindow):
         self.fps_slider.setEnabled(True)
         self.default_fps_button.setEnabled(True)
 
-    def __show_stats(self):     # aggregate SQL functions
+    def __show_stats(self):
+        self.statistics.setVisible(self.username is not None)
+        if self.username is None:
+            return
+        if self.username == "Guest":
+            self.__show_stats_message("Sign in to keep statistics on the questions you answer.")
+            return
 
+        try:
+            total_questions, answered_questions, correct_answers, accuracy = self.__load_stats()
+        except Exception as error:  # shown rather than raised, which would close the app
+            self.__show_stats_message(f"Couldn't load your statistics. {self.__advice(error)}\n\nDetails: {error}",
+                                      "error")
+            return
+
+        self.questions_answered_label.setText(f"Questions answered: {answered_questions}/{total_questions}")
+        self.correct_answers_label.setText(f"Correct answers: {correct_answers}")
+        self.accuracy_label.setText(f"Accuracy: {accuracy}%")
+        self.__show_stats_message("")
+
+    def __show_stats_message(self, text, role="hint"):
+        # in place of the figures, or "" to show the figures
+        set_role(self.stats_message, role)
+        self.stats_message.setText(text)
+        self.stats_message.setVisible(text != "")
+        self.__figures.setVisible(text == "")
+
+    @staticmethod
+    def __advice(error):
+        if isinstance(error, mysql.connector.Error):
+            return "Check that MySQL is running, then try again."
+        return "Try again."
+
+    def __load_stats(self):     # aggregate SQL functions
+        """The number of questions, how many the user has answered, how many of those are correct, and the percentage."""
         query = "SELECT COUNT(*) as total_questions FROM Questions"
         cursor.execute(query)
         total_questions = cursor.fetchone()[0]
@@ -272,8 +291,6 @@ class Settings(QMainWindow):
         cursor.execute(query, (self.username,))
         answered_questions = cursor.fetchone()[0]
 
-        self.questions_answered_label.setText(f"Questions answered: {answered_questions}/{total_questions}")
-
         query = "SELECT SUM(result) as correct_answers FROM ProgressTracker " \
                 "WHERE userID = %s"
         cursor.execute(query, (self.username,))
@@ -281,26 +298,44 @@ class Settings(QMainWindow):
         if correct_answers is None:     # SUM returns NULL when the user has no answers
             correct_answers = 0
 
-        self.correct_answers_label.setText(f"Correct answers: {correct_answers}")
-
         query = "SELECT AVG(result) as accuracy FROM ProgressTracker " \
                 "WHERE userID = %s"
         cursor.execute(query, (self.username,))
         accuracy = cursor.fetchone()[0]
-
-        if accuracy is not None:
+        if accuracy is None:    # AVG returns NULL when the user has no answers
+            percentage = 0
+        else:
             # x 100 to make it a percentage, rounded to a whole number (halves round up)
             percentage = (Decimal(str(accuracy)) * 100).quantize(Decimal("1"), rounding=ROUND_HALF_UP)
-            self.accuracy_label.setText(f"Accuracy: {percentage}%")
-        else:
-            self.accuracy_label.setText("Accuracy: 0%")     # AVG returns NULL when the user has no answers
+
+        return total_questions, answered_questions, correct_answers, percentage
 
     def __delete_stats(self):
+        if not self.__confirm_delete():
+            return
         query = "DELETE FROM ProgressTracker " \
                 "WHERE userID = %s"
-        cursor.execute(query, (self.username,))
-        db.commit()
+        try:
+            cursor.execute(query, (self.username,))
+            db.commit()
+        except Exception as error:  # shown rather than raised, which would close the app
+            QtWidgets.QMessageBox.warning(self, "Couldn't delete statistics",
+                                          f"Couldn't delete your statistics. {self.__advice(error)}\n\n"
+                                          f"Details: {error}")
+            return
         self.__show_stats()
+
+    def __confirm_delete(self):
+        box = QtWidgets.QMessageBox(self)
+        box.setIcon(QtWidgets.QMessageBox.Question)
+        box.setWindowTitle("Delete statistics?")
+        box.setText("Delete your question statistics?")
+        box.setInformativeText("This deletes every answer you've given. It can't be undone.")
+        delete_button = box.addButton("Delete", QtWidgets.QMessageBox.DestructiveRole)
+        box.addButton(QtWidgets.QMessageBox.Cancel)
+        box.setDefaultButton(QtWidgets.QMessageBox.Cancel)  # deleting can't be undone, so don't make it easy
+        box.exec_()
+        return box.clickedButton() is delete_button
 
     def __change_fps(self, value):
         self.fps_label.setText(f"FPS: {value}")

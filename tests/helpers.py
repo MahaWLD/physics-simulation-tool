@@ -29,3 +29,17 @@ def step(sim, seconds):
     """Run the simulation for this long, a time step at a time."""
     for _ in range(round(seconds / sim.DT)):
         sim.step()
+
+
+def run_frames(page, count=1):
+    """Run the simulator page for this many frames, as its timer does while it is showing."""
+    for _ in range(count):
+        page.frame()
+
+
+def click_scene(page, x, y, button=None):
+    """Click the scene at a position in its own pixels, whatever size it is shown at."""
+    from PyQt5.QtCore import Qt
+    from PyQt5.QtTest import QTest
+
+    QTest.mouseClick(page.view, button or Qt.LeftButton, pos=page.view.from_scene((x, y)))

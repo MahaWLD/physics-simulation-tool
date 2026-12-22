@@ -34,15 +34,16 @@ def frame(page):
     return page.label.pixmap().toImage().copy()     # the pixmap can share memory with the next frame
 
 
-def test_still_background_checkbox_sits_next_to_dark_mode(page):
+def test_still_background_checkbox_sits_under_dark_mode(page):
     settings = page.settings_window
+    settings.show()
     checkbox = settings.still_background_checkbox
 
     assert checkbox.text() == "Still background"
     assert not checkbox.isChecked() and settings.still_background is False
     assert checkbox.parent() is settings.dark_mode_checkbox.parent()
-    assert checkbox.y() == settings.dark_mode_checkbox.y()      # same row
-    assert checkbox.x() >= settings.dark_mode_checkbox.geometry().right()   # to its right, not on top of it
+    assert checkbox.x() == settings.dark_mode_checkbox.x()
+    assert checkbox.y() > settings.dark_mode_checkbox.geometry().bottom()   # below it, not on top of it
 
 
 def test_ticking_still_background_sets_the_setting(page):

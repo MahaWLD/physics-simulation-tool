@@ -1,10 +1,10 @@
-"""The scene/object properties panel.
+"""The scene/object properties panel, and the form it opens for applying a force, in the simulator's side column.
 
 The object list keeps up with the scene by itself, a few times a second, without resetting the selection
 or what the user is typing. Between refreshes the list can still show an object that has just gone; the
 buttons must not act on it (that crashed the app), they refresh the list and say so instead.
 One click on a vector checkbox must change the setting exactly once.
-The property boxes show units, keep values within sensible limits, and every label and value fits.
+The property boxes show units, keep values within sensible limits, and every label and value fits the column's width.
 The gravity box shows the gravity the scene is using, with its planet highlighted, whenever the panel is
 opened or shown again; opening or showing the panel never changes the scene or applies edits.
 """
@@ -12,12 +12,16 @@ import sys
 import time
 
 import pytest
-from PyQt5.QtCore import Qt
+from PyQt5.QtCore import QPoint, QPointF, Qt
+from PyQt5.QtGui import QColor, QWheelEvent
 from PyQt5.QtTest import QTest
 from PyQt5.QtWidgets import (QAbstractSpinBox, QApplication, QCheckBox, QComboBox, QLabel, QPushButton,
                              QWidget)
 
 from helpers import ball_data
+from theme import DARK, LIGHT, style_sheet
+
+COLUMN_WIDTH = 400  # the simulator page's
 
 
 @pytest.fixture
@@ -26,13 +30,28 @@ def app():
 
 
 @pytest.fixture
-def panel(app, sim):
+def column(app):
+    """The simulator's side column, on its own."""
+    from SimulationTabs.panel import SidePanel
+
+    column = SidePanel()
+    column.setObjectName("sideColumn")
+    column.setStyleSheet(style_sheet(LIGHT))
+    column.setFixedWidth(COLUMN_WIDTH)
+    column.resize(COLUMN_WIDTH, 640)
+    yield column
+    column.close_all()
+    column.close()
+
+
+@pytest.fixture
+def panel(app, sim, column):
     from SimulationTabs.scene_object_properties_tab import SceneObjectProperties
 
     sim.add_object(ball_data(position=(300, 300)), resolved=True)
     sim.add_object(ball_data(position=(600, 300)), resolved=True)
     widget = SceneObjectProperties(sim)
-    widget.show()
+    column.show_panel(widget)
     app.processEvents()
     yield widget
     widget.close()
@@ -146,6 +165,11 @@ def test_deleting_takes_the_object_out_of_the_list(panel, sim):
 
     assert sim.objects == [second]
     assert first.name not in names_in_list(panel)
+    assert panel.status_label.text() == f"Deleted {first.name}"
+
+    QTest.qWait(400)  # longer than the time between checks of the list
+    assert panel.status_label.text() == f"Deleted {first.name}"
+    select(panel, "Platform")
     assert panel.status_label.text() == ""
 
 
@@ -229,6 +253,22 @@ def test_the_list_stops_refreshing_once_the_panel_is_closed(panel, sim):
 
     panel.show()  # e.g. restored after being minimised: it catches up straight away
     assert added.name in names_in_list(panel)
+
+
+def test_the_list_stops_refreshing_while_another_panel_covers_it(panel, sim):
+    form = open_force_form(panel, sim, sim.objects[0].name)
+    assert not panel.isVisible()
+    sim.add_object(ball_data(position=(900, 300)), resolved=True)
+    added = sim.objects[-1]
+    QTest.qWait(400)
+    assert added.name not in names_in_list(panel)
+
+    form.close()
+    assert panel.isVisible()
+    assert added.name in names_in_list(panel)  # it catches up straight away
+
+    sim.scene.remove(added)
+    assert wait_until(lambda: added.name not in names_in_list(panel))  # and goes on refreshing
 
 
 def test_the_list_waits_while_the_user_is_choosing_from_it(panel, sim):
@@ -382,19 +422,119 @@ def describe(widget):
     return f"{type(widget).__name__} {text!r}"
 
 
-def test_nothing_overlaps_or_sticks_out(panel):
-    def overlaps(widgets):
-        return [(describe(a), describe(b))
-                for i, a in enumerate(widgets) for b in widgets[i + 1:] if a.geometry().intersects(b.geometry())]
+def fields_showing(panel):
+    kinds = (QLabel, QAbstractSpinBox, QComboBox, QCheckBox, QPushButton)
+    return [w for w in panel.findChildren(QWidget) if isinstance(w, kinds) and w.isVisible()]
 
-    groups = [panel.groupBox, panel.groupBox_2]
-    assert overlaps(groups) == []
-    assert all(panel.rect().contains(group.geometry()) for group in groups)
-    for group in groups:
-        children = [child for child in group.findChildren(QWidget, options=Qt.FindDirectChildrenOnly)
-                    if child.isVisibleTo(panel)]
-        assert overlaps(children) == []
-        assert [describe(child) for child in children if not group.rect().contains(child.geometry())] == []
+
+def place(widget, panel):
+    """Where a widget is, in the panel's coordinates."""
+    return widget.rect().translated(widget.mapTo(panel, QPoint(0, 0)))
+
+
+def check_layout(panel):
+    fields = fields_showing(panel)
+    assert len(fields) > 3
+    assert panel.width() <= COLUMN_WIDTH - 24  # the column's margins
+    assert [describe(w) for w in fields if not is_fully_visible(w)] == []
+    assert [describe(w) for w in fields if not panel.rect().contains(place(w, panel))] == []
+    assert [(describe(a), describe(b)) for i, a in enumerate(fields) for b in fields[i + 1:]
+            if place(a, panel).intersects(place(b, panel))] == []
+
+
+def test_the_panel_fits_the_column(app, panel, sim):
+    show_longest_values(panel, sim, "a ball")
+    app.processEvents()
+    check_layout(panel)
+
+
+@pytest.mark.parametrize("tab", [0, 1])
+def test_the_force_form_fits_the_column(app, panel, sim, tab):
+    form = open_force_form(panel, sim, sim.objects[0].name)
+    form.tabWidget.setCurrentIndex(tab)
+    form.invalid_label.setText("Horizontal force must be a number between -10000 and 10000 N")
+    app.processEvents()
+    check_layout(form)
+
+
+# ---- Keyboard, mouse wheel and screen readers -----------------------------------------------
+
+def in_tab_order(panel, kinds=(QAbstractSpinBox, QComboBox, QCheckBox, QPushButton)):
+    """The fields and buttons showing, in the order that Tab reaches them."""
+    found = []
+    widget = panel.nextInFocusChain()
+    while widget is not panel:
+        if isinstance(widget, kinds) and panel.isAncestorOf(widget) and widget.isVisible():
+            found.append(widget)
+        widget = widget.nextInFocusChain()
+    return found
+
+
+def in_reading_order(widgets, panel):
+    return sorted(widgets, key=lambda w: (place(w, panel).center().y() // 10, place(w, panel).x()))
+
+
+def test_tab_follows_the_reading_order(app, panel, sim):
+    widgets = in_tab_order(panel)
+    assert len(widgets) == 15
+    assert [describe(w) for w in widgets] == [describe(w) for w in in_reading_order(widgets, panel)]
+
+    form = open_force_form(panel, sim, sim.objects[0].name)
+    for tab, boxes in enumerate([[form.x_spinbox, form.y_spinbox], [form.force_spinbox, form.angle_spinbox]]):
+        form.tabWidget.setCurrentIndex(tab)
+        app.processEvents()
+        assert in_tab_order(form) == boxes + [form.done_button]
+
+
+def test_every_field_has_a_name_for_screen_readers(panel, sim):
+    form = open_force_form(panel, sim, sim.objects[0].name)
+    for widget in (panel, form):
+        fields = [w for w in widget.findChildren(QWidget) if isinstance(w, (QAbstractSpinBox, QComboBox))]
+        names = [w.accessibleName() for w in fields]
+        assert len(fields) == (5 if widget is panel else 4)
+        assert all(names) and len(set(names)) == len(names)
+
+
+def turn_wheel(widget):
+    """Turn the mouse wheel over a widget. Returns True if the widget used it, or False if it is left for the column."""
+    event = QWheelEvent(QPointF(5, 5), QPointF(widget.mapToGlobal(QPoint(5, 5))), QPoint(), QPoint(0, 120),
+                        Qt.NoButton, Qt.NoModifier, Qt.NoScrollPhase, False)
+    QApplication.sendEvent(widget, event)
+    return event.isAccepted()
+
+
+@pytest.mark.parametrize("name", ["gravitational_acceleration_spinbox", "mass_spinbox", "elasticity_spinbox",
+                                  "friction_spinbox"])
+def test_the_wheel_changes_a_box_only_while_it_is_being_used(app, panel, column, sim, name):
+    sim.scene.set_properties(sim.objects[0], elasticity=0.5)
+    select(panel, sim.objects[1].name)
+    select(panel, sim.objects[0].name)
+    box = getattr(panel, name)
+    app.setActiveWindow(column)
+    panel.object_selected_combobox.setFocus()
+    before = box.value()
+
+    assert not turn_wheel(box)
+    assert box.value() == before
+    assert not box.focusPolicy() & Qt.WheelFocus & ~Qt.StrongFocus  # nor does it take the keyboard
+
+    box.setFocus()
+    assert turn_wheel(box)
+    assert box.value() > before
+
+
+def test_the_wheel_does_not_choose_another_object_while_scrolling_past_the_list(app, panel, column, sim):
+    combo = panel.object_selected_combobox
+    select(panel, sim.objects[1].name)
+    app.setActiveWindow(column)
+    panel.mass_spinbox.setFocus()
+
+    assert not turn_wheel(combo)
+    assert combo.currentText() == sim.objects[1].name
+
+    combo.setFocus()
+    turn_wheel(combo)
+    assert combo.currentText() == sim.objects[0].name
 
 
 # ---- Scene gravity --------------------------------------------------------------------------
@@ -420,7 +560,7 @@ def open_panel(app, sim):
 def highlighted_planets(panel):
     buttons = [panel.earth_gravitational_acceleration_button, panel.moon_gravitational_acceleration_button,
                panel.mars_gravitational_acceleration_button, panel.jupiter_gravitational_acceleration_button]
-    return [button.text() for button in buttons if "rgb(96, 220, 137)" in button.styleSheet()]
+    return [button.text() for button in buttons if button.property("role") == "chosen"]
 
 
 def shown_gravity(panel):
@@ -564,6 +704,73 @@ def test_a_force_applied_from_the_form_can_be_undone(panel, sim):
     assert first.applied_force == (40, 0)
     assert sim.undo_action() == f"Undid: force on {first.name}"
     assert first.applied_force == (0, 0)
+
+
+def test_applying_a_force_goes_back_to_the_properties(panel, column, sim):
+    form = open_force_form(panel, sim, sim.objects[1].name)
+    assert column.panel is form
+    assert sim.objects[1].name in form.apply_force_label.text()  # says which object it is for
+
+    form.done_button.click()
+
+    assert column.panel is panel and panel.isVisible()
+    assert panel.object_selected_combobox.currentText() == sim.objects[1].name
+
+
+@pytest.mark.parametrize("tab, applied", [(0, (40, -5)), (1, (0, 50))], ids=["horizontal and vertical", "at an angle"])
+def test_the_tab_showing_decides_the_force(panel, sim, tab, applied):
+    first, _ = sim.objects
+    form = open_force_form(panel, sim, first.name)
+    for box, value in ((form.x_spinbox, 40), (form.y_spinbox, -5), (form.force_spinbox, 50), (form.angle_spinbox, 90)):
+        box.setValue(value)
+    form.tabWidget.setCurrentIndex(tab)
+    form.done_button.click()
+
+    assert first.applied_force == pytest.approx(applied)
+
+
+@pytest.mark.parametrize("name, tab, applied", [("x_spinbox", 0, (7, 0)), ("y_spinbox", 0, (0, 7)),
+                                                ("force_spinbox", 1, (7, 0))])
+def test_enter_in_a_box_applies_the_force_once(panel, sim, name, tab, applied):
+    first, _ = sim.objects
+    form = open_force_form(panel, sim, first.name)
+    form.x_spinbox.setValue(0)
+    form.tabWidget.setCurrentIndex(tab)
+    box = getattr(form, name)
+    box.selectAll()
+    QTest.keyClicks(box, "7")
+    QTest.keyClick(box, Qt.Key_Return)
+
+    assert first.applied_force == pytest.approx(applied)
+    assert not form.isVisible()
+
+
+def test_enter_on_an_unfinished_number_says_what_is_wrong(panel, sim):
+    first, _ = sim.objects
+    form = open_force_form(panel, sim, first.name)
+    form.x_spinbox.selectAll()
+    QTest.keyClicks(form.x_spinbox, "-")
+    QTest.keyClick(form.x_spinbox, Qt.Key_Return)
+
+    assert form.isVisible()
+    assert form.invalid_label.text() == "Horizontal force must be a number between -10000 and 10000 N"
+    assert first.applied_force == (0, 0)
+
+
+def test_the_pictures_show_up_in_both_themes(app, panel, column, sim):
+    form = open_force_form(panel, sim, sim.objects[0].name)
+
+    def colours(picture):
+        image = picture.grab().toImage()
+        return {image.pixelColor(x, y).name() for x in range(image.width()) for y in range(image.height())}
+
+    for theme in (LIGHT, DARK, LIGHT):  # the theme can change while the form is open
+        column.setStyleSheet(style_sheet(theme))
+        for tab, picture in enumerate([form.positive_direction_image, form.angle_image]):
+            form.tabWidget.setCurrentIndex(tab)
+            app.processEvents()
+            assert QColor(theme.text).name() in colours(picture)
+        assert "#00a2e8" in colours(form.angle_image)  # the angle itself stays blue
 
 
 def test_the_force_form_applies_to_an_object_undo_has_put_back(panel, sim):
