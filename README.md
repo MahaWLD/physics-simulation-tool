@@ -4,6 +4,24 @@ Python-based physics simulation tool to model abstract motion.
 
 <img width="1658" height="974" alt="PhysicsSimulationTool" src="https://github.com/user-attachments/assets/bea2626f-a8c1-4b7e-acd2-bae16df5c041" />
 
+## Design
+
+Entity-relationship diagram:
+
+<img width="1050" height="531" alt="image" src="https://github.com/user-attachments/assets/914ee0e5-e654-4b07-a871-fb23fd5047d8" />
+
+Data-flow diagram:
+
+<img width="1050" height="1205" alt="image" src="https://github.com/user-attachments/assets/1ba563fb-4509-413c-a23d-f4c4de3a2fb0" />
+
+Green icons showing entities.
+Blue icons showing processes carried out by the entities.
+Purple icons showing data stores.
+
+Overview of the program's functionalities in the simulation scene:
+
+<img width="1044" height="1125" alt="image" src="https://github.com/user-attachments/assets/2b411738-2261-4551-a7d1-6b0fff66edf0" />
+
 ## Starting the app
 
 The app runs on Windows and Mac. It needs:
@@ -109,20 +127,30 @@ For example, `$env:SIM_DB_PASSWORD = "my password"` in PowerShell, or `export SI
 | No matching distribution found for pygame | The Python version is too new. Delete the `.venv` folder and make it again with Python 3.12. |
 | No such file or directory | Start the app from inside the project folder. |
 
-## Design
+## Features
 
-Entity-relationship diagram:
+**Build a scene**
+- Add balls and blocks, choosing their size, mass, elasticity, friction and starting velocity
+- Place cannons anywhere along the ground
+- Enter velocities and forces as horizontal and vertical parts, or as a size and an angle
+- Change an object's properties at any time, and undo or redo the last five actions
+- Start from a pre-built projectile motion model
 
-<img width="1050" height="531" alt="image" src="https://github.com/user-attachments/assets/914ee0e5-e654-4b07-a871-fb23fd5047d8" />
+**Run it**
+- Play, pause and restart, or slow it down to 1/2, 1/4 or 1/10 speed
+- Use the gravity of Earth, the Moon, Mars or Jupiter, or enter your own
+- Aim, fire and reload cannons
+- Show velocity and force arrows with their values
+- Get the same results at any frame rate, because the physics runs at its own fixed time step
 
-Data-flow diagram:
+**Measure it**
+- Plot an object's height, velocity or energy as it moves
+- Export the data to a CSV file, with a sample every 0.02 seconds
 
-<img width="1050" height="1205" alt="image" src="https://github.com/user-attachments/assets/1ba563fb-4509-413c-a23d-f4c4de3a2fb0" />
+**Learn from it**
+- Answer questions at three levels of difficulty, and see your own statistics
+- Teachers can add questions and see students' progress
 
-Green icons showing entities.
-Blue icons showing processes carried out by the entities.
-Purple icons showing data stores.
-
-Overview of the program's functionalities in the simulation scene:
-
-<img width="1044" height="1125" alt="image" src="https://github.com/user-attachments/assets/2b411738-2261-4551-a7d1-6b0fff66edf0" />
+**Save it**
+- Save projects to your account and open them again later
+- Try the simulator in guest mode, without an account
